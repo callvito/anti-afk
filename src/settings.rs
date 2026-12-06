@@ -3,10 +3,37 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+pub const DEFAULT_HOLD_MS: u32 = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum InputMode {
+    #[default]
+    Active,
+    AltTab,
+    Background,
+}
+
+impl InputMode {
+    pub const ALL: [Self; 3] = [Self::Active, Self::AltTab, Self::Background];
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSettings {
     pub key: String,
     pub interval: String,
+    #[serde(default)]
+    pub mode: InputMode,
+    #[serde(default = "default_hold_ms")]
+    pub hold_ms: u32,
+    #[serde(default)]
+    pub target_process: String,
+    #[serde(default)]
+    pub target_title: String,
+}
+
+fn default_hold_ms() -> u32 {
+    DEFAULT_HOLD_MS
 }
 
 impl Default for AppSettings {
@@ -14,6 +41,10 @@ impl Default for AppSettings {
         Self {
             key: "space".to_owned(),
             interval: "30".to_owned(),
+            mode: InputMode::Active,
+            hold_ms: DEFAULT_HOLD_MS,
+            target_process: String::new(),
+            target_title: String::new(),
         }
     }
 }

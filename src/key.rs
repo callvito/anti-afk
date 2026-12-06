@@ -13,6 +13,46 @@ impl KeyChoice {
             key,
         }
     }
+
+    /// Windows virtual-key code used by the background input mode.
+    pub fn virtual_key(&self) -> Option<u32> {
+        let virtual_key = match self.key {
+            Key::Other(virtual_key) => virtual_key,
+            Key::Space => 0x20,
+            Key::Return => 0x0D,
+            Key::Escape => 0x1B,
+            Key::Tab => 0x09,
+            Key::Backspace => 0x08,
+            Key::Shift => 0x10,
+            Key::Control => 0x11,
+            Key::Alt => 0x12,
+            Key::UpArrow => 0x26,
+            Key::DownArrow => 0x28,
+            Key::LeftArrow => 0x25,
+            Key::RightArrow => 0x27,
+            Key::Insert => 0x2D,
+            Key::Delete => 0x2E,
+            Key::Home => 0x24,
+            Key::End => 0x23,
+            Key::PageUp => 0x21,
+            Key::PageDown => 0x22,
+            Key::F1 => 0x70,
+            Key::F2 => 0x71,
+            Key::F3 => 0x72,
+            Key::F4 => 0x73,
+            Key::F5 => 0x74,
+            Key::F6 => 0x75,
+            Key::F7 => 0x76,
+            Key::F8 => 0x77,
+            Key::F9 => 0x78,
+            Key::F10 => 0x79,
+            Key::F11 => 0x7A,
+            Key::F12 => 0x7B,
+            _ => return None,
+        };
+
+        Some(virtual_key)
+    }
 }
 
 pub fn parse_key(input: &str) -> Result<KeyChoice, String> {

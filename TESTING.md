@@ -10,7 +10,7 @@
 cargo check --tests
 ```
 
-До реализации тесты падали с `E0432`: отсутствовали `AppSettings`, `load_settings`, `save_settings`, `KeyChoice`, `PressWorker`, `parse_interval`, `parse_key`. Отдельный сбой linker `dlltool.exe` RED не засчитывался.
+До реализации тесты падали с `E0432`: отсутствовали `AppSettings`, `load_settings`, `save_settings`, `KeyChoice`, `PressWorker`, `parse_interval`, `parse_key`, `parse_hold_ms`, `virtual_key`. Отдельный сбой linker `dlltool.exe` RED не засчитывался.
 
 ### GREEN
 
@@ -21,7 +21,7 @@ $env:Path = "$PWD\.toolchains\mingw-binutils\bin;$env:Path"
 cargo test
 ```
 
-Результат: **11 passed, 0 failed**.
+Результат: **15 passed, 0 failed**.
 
 | Гарантия | Тест | Результат |
 |---|---|---|
@@ -30,39 +30,46 @@ cargo test
 | Пустые и неизвестные клавиши отклоняются | `tests/engine.rs::rejects_unknown_or_empty_keys` | PASS |
 | Десятичный интервал с запятой работает | `tests/engine.rs::parses_decimal_interval` | PASS |
 | Нулевые, отрицательные, слишком малые/большие и нечисловые интервалы отклоняются | `tests/engine.rs::rejects_invalid_intervals` | PASS |
+| Удержание принимается только в диапазоне 10–1000 мс | `tests/engine.rs::parses_hold_range` | PASS |
+| Клавиши получают Windows virtual-key для фонового режима | `tests/engine.rs::maps_virtual_keys_for_background_input` | PASS |
 | Нажатия повторяются и прекращаются после stop | `tests/engine.rs::worker_presses_repeatedly_and_stops_without_extra_presses` | PASS |
 | Stop прерывает ожидание интервала, первое нажатие не происходит раньше интервала | `tests/engine.rs::worker_stop_interrupts_interval_wait` | PASS |
+| Успешные нажатия учитываются счётчиком | `tests/engine.rs::worker_counts_successful_presses` | PASS |
 | Ошибка отправки передаётся в приложение | `tests/engine.rs::worker_reports_sender_errors` | PASS |
-| Настройки сохраняются и загружаются | `tests/settings.rs::settings_round_trip` | PASS |
+| Настройки сохраняются и загружаются, включая режим, удержание и окно | `tests/settings.rs::settings_round_trip` | PASS |
+| Старый JSON без новых полей получает defaults | `tests/settings.rs::old_settings_get_new_defaults` | PASS |
 | Отсутствующий файл настроек даёт defaults | `tests/settings.rs::missing_settings_use_defaults` | PASS |
 | Повреждённый JSON возвращает ошибку | `tests/settings.rs::malformed_settings_return_error` | PASS |
 
 ## Статические проверки
 
 - `cargo fmt --all -- --check`: PASS.
-- `cargo clippy --tests -- -D warnings`: PASS.
-- Security grep по `src`: секретов и `unsafe` не найдено.
-- Повторный `rust-reviewer`: оставшихся CRITICAL/HIGH/MEDIUM не найдено, пункты 1–6 закрыты.
+- `cargo clippy --all-targets -- -D warnings`: PASS.
+- Security grep по `src`: секретов не найдено.
+- В `src/input.rs` есть `unsafe` для Win32 API. Каждый блок помечен `SAFETY`-комментарием, дескрипторы закрываются, буферы локальные.
 
 ## Проверенные свойства review
 
 - F8 обрабатывается в `App::logic`, поэтому продолжает работать при свёрнутом GUI.
 - ASCII-буквы и цифры используют Windows virtual-key, а не зависящий от раскладки Unicode-fallback.
-- Нажатие удерживается 50 мс для совместимости с игровым вводом.
+- Нажатие удерживается заданное время (по умолчанию 50 мс).
 - Первое нажатие происходит после интервала, а не во время сворачивания окна.
+- Список окон показывает только видимые окна с заголовком и исключает собственный процесс.
+- Alt-Tab режим использует `AttachThreadInput` + `SetForegroundWindow`, затем возвращает прежнее окно.
+- Фоновый режим использует `PostMessageW` с virtual-key и scan code, без внедрения в процесс.
 - При недоступной F8 предупреждение сохраняется, окно не сворачивается.
 - Worker останавливается через channel + join, ошибки sender не скрываются.
 
 ## Release и target acceptance
 
-- `.\build.ps1`: PASS; тесты повторно пройдены, release собран за 5 мин 18 с.
+- `.\build.ps1`: PASS; тесты повторно пройдены, release собран.
 - EXE: `dist\AntiAFK.exe`.
-- Размер: **5 152 256 bytes (4,91 MiB)**.
-- SHA-256: `4BBC83495127C0BF6F590ADA24BCED2CF72CD5A02D1F4FC16C880428C0C0A4E1`.
-- `.\smoke.ps1`: PASS; процесс запущен, окно `AntiAFK` создано, размер 446×359.
-- `artifacts\AntiAFK-smoke.png` получен через `PrintWindow` и проверен визуально: интерфейс и русский текст отображаются правильно.
-- Target acceptance: **VERIFIED для локального Windows GUI**. Это не проверка внутри Fortnite.
+- Размер: **5 302 272 bytes (5,06 MiB)**.
+- SHA-256: `CDA8251C26498FA28F135C07380DCFD0E74BE0A84CD5A11F0DBD55DFE5807691`.
+- `.\smoke.ps1`: PASS; процесс запущен, окно `AntiAFK` создано.
+- `artifacts\AntiAFK-smoke.png` проверен визуально: новые поля, режим, список окон и автоопределение `FortniteClient-Win64-Shipping.exe` отображаются правильно.
+- Target acceptance: **VERIFIED для локального Windows GUI**. Ввод в Fortnite не проверялся.
 
 ## Ограничения проверки
 
-Процент code coverage не измерялся. Реальный ввод в Fortnite не выполнялся, чтобы не вмешиваться в запущенную игру. Нажатия проверены через mock-sender; `enigo` используется в release, но игровая совместимость требует пользовательской проверки.
+Процент code coverage не измерялся. Реальный ввод в Fortnite не выполнялся, чтобы не вмешиваться в запущенную игру. Нажатия проверены через mock-sender; `enigo` и Win32-вызовы используются в release, но совместимость с Fortnite требует пользовательской проверки. Фоновый режим зависит от того, принимает ли игра `PostMessage`; при игнорировании используйте Alt-Tab.

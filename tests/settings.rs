@@ -1,4 +1,4 @@
-use anti_afk::{AppSettings, load_settings, save_settings};
+use anti_afk::{AppSettings, InputMode, load_settings, save_settings};
 use std::fs;
 use std::path::PathBuf;
 
@@ -14,12 +14,33 @@ fn settings_round_trip() {
     let settings = AppSettings {
         key: "w".to_owned(),
         interval: "12,5".to_owned(),
+        mode: InputMode::Background,
+        hold_ms: 120,
+        target_process: "FortniteClient-Win64-Shipping.exe".to_owned(),
+        target_title: "Fortnite".to_owned(),
     };
 
     save_settings(&path, &settings).unwrap();
     let loaded = load_settings(&path).unwrap();
 
     assert_eq!(loaded, settings);
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn old_settings_get_new_defaults() {
+    let path = test_path("settings-old");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, r#"{"key":"w","interval":"15"}"#).unwrap();
+
+    let loaded = load_settings(&path).unwrap();
+
+    assert_eq!(loaded.key, "w");
+    assert_eq!(loaded.interval, "15");
+    assert_eq!(loaded.mode, InputMode::Active);
+    assert_eq!(loaded.hold_ms, anti_afk::AppSettings::default().hold_ms);
+    assert!(loaded.target_process.is_empty());
+    assert!(loaded.target_title.is_empty());
     fs::remove_file(path).unwrap();
 }
 

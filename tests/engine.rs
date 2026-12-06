@@ -1,4 +1,4 @@
-use anti_afk::{KeyChoice, PressWorker, parse_interval, parse_key};
+use anti_afk::{KeyChoice, PressWorker, parse_hold_ms, parse_interval, parse_key};
 use enigo::Key;
 use std::sync::mpsc;
 use std::thread;
@@ -40,6 +40,24 @@ fn rejects_invalid_intervals() {
     for value in ["", "abc", "0", "-1", "0.01", "3601", "NaN", "inf"] {
         assert!(parse_interval(value).is_err(), "Интервал принят: {value:?}");
     }
+}
+
+#[test]
+fn parses_hold_range() {
+    assert_eq!(parse_hold_ms(10).unwrap(), Duration::from_millis(10));
+    assert_eq!(parse_hold_ms(1000).unwrap(), Duration::from_millis(1000));
+
+    for value in [0, 9, 1001, u32::MAX] {
+        assert!(parse_hold_ms(value).is_err(), "Удержание принято: {value}");
+    }
+}
+
+#[test]
+fn maps_virtual_keys_for_background_input() {
+    assert_eq!(parse_key("space").unwrap().virtual_key(), Some(0x20));
+    assert_eq!(parse_key("W").unwrap().virtual_key(), Some(0x57));
+    assert_eq!(parse_key("up").unwrap().virtual_key(), Some(0x26));
+    assert_eq!(parse_key("f5").unwrap().virtual_key(), Some(0x74));
 }
 
 fn receive_two_presses(worker: &PressWorker, receiver: &mpsc::Receiver<()>) {
@@ -91,6 +109,28 @@ fn worker_stop_interrupts_interval_wait() {
     worker.stop().unwrap();
     assert!(started.elapsed() < Duration::from_secs(1));
     assert!(pressed_rx.try_recv().is_err());
+}
+
+#[test]
+fn worker_counts_successful_presses() {
+    let (pressed_tx, pressed_rx) = mpsc::channel();
+    let mut worker = PressWorker::spawn(
+        KeyChoice::new("space", Key::Space),
+        Duration::from_millis(10),
+        move |_| {
+            pressed_tx.send(()).unwrap();
+            Ok(())
+        },
+    );
+
+    receive_two_presses(&worker, &pressed_rx);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while worker.press_count() < 2 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    assert!(worker.press_count() >= 2);
+    worker.stop().unwrap();
 }
 
 #[test]

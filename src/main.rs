@@ -1,21 +1,23 @@
 #![windows_subsystem = "windows"]
 
 use anti_afk::{
-    AppSettings, PressWorker, default_settings_path, load_settings, parse_interval, parse_key,
-    save_settings,
+    AppSettings, InputMode, PressWorker, WindowTarget, default_settings_path, find_target,
+    list_windows, load_settings, parse_hold_ms, parse_interval, parse_key, post_key, press_active,
+    press_with_focus, save_settings, window_exists,
 };
 use eframe::egui;
-use enigo::{Direction, Enigo, Key, Keyboard, Settings as EnigoSettings};
+use enigo::{Enigo, Key, Settings as EnigoSettings};
 use global_hotkey::hotkey::{Code, HotKey};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use std::path::PathBuf;
-use std::thread;
 use std::time::Duration;
 
 struct AntiAfkApp {
     settings: AppSettings,
     settings_path: PathBuf,
     worker: Option<PressWorker>,
+    windows: Vec<WindowTarget>,
+    target: Option<WindowTarget>,
     _hotkey_manager: Option<GlobalHotKeyManager>,
     hotkey_id: Option<u32>,
     hotkey_error: Option<String>,
@@ -50,16 +52,20 @@ impl AntiAfkApp {
             (errors.join("\n"), true)
         };
 
-        Self {
+        let mut app = Self {
             settings,
             settings_path,
             worker: None,
+            windows: Vec::new(),
+            target: None,
             _hotkey_manager: hotkey_manager,
             hotkey_id,
             hotkey_error,
             status,
             status_is_error,
-        }
+        };
+        app.refresh_windows();
+        app
     }
 
     fn is_running(&self) -> bool {
@@ -78,6 +84,52 @@ impl AntiAfkApp {
                 .push_str(&format!("\nF8 недоступна: {error}. Окно не свёрнуто."));
         }
         self.status_is_error = false;
+    }
+
+    fn refresh_windows(&mut self) {
+        self.windows = list_windows();
+
+        let selected_hwnd = self.target.as_ref().map(|target| target.hwnd);
+        if let Some(hwnd) = selected_hwnd {
+            self.target = self
+                .windows
+                .iter()
+                .find(|window| window.hwnd == hwnd)
+                .cloned();
+        }
+
+        if self.target.is_none() && !self.settings.target_process.trim().is_empty() {
+            let process = self.settings.target_process.trim();
+            self.target = self
+                .windows
+                .iter()
+                .find(|window| window.process.eq_ignore_ascii_case(process))
+                .cloned();
+        }
+
+        if self.target.is_none() {
+            self.target = self
+                .windows
+                .iter()
+                .find(|window| window.process.to_lowercase().contains("fortnite"))
+                .cloned();
+        }
+    }
+
+    fn resolve_target(&self) -> Option<WindowTarget> {
+        if let Some(target) = &self.target
+            && window_exists(target.hwnd)
+        {
+            return Some(target.clone());
+        }
+
+        if !self.settings.target_process.trim().is_empty()
+            || !self.settings.target_title.trim().is_empty()
+        {
+            return find_target(&self.settings.target_process, &self.settings.target_title);
+        }
+
+        None
     }
 
     fn reap_finished_worker(&mut self) {
@@ -130,37 +182,96 @@ impl AntiAfkApp {
                 return;
             }
         };
+        let hold = match parse_hold_ms(self.settings.hold_ms) {
+            Ok(hold) => hold,
+            Err(error) => {
+                self.set_error(error);
+                return;
+            }
+        };
+
+        let mode = self.settings.mode;
+        let target = if mode == InputMode::Active {
+            None
+        } else {
+            match self.resolve_target() {
+                Some(target) => Some(target),
+                None => {
+                    self.set_error(
+                        "Окно игры не выбрано или закрыто. Нажмите «Обновить» и выберите окно.",
+                    );
+                    return;
+                }
+            }
+        };
+
+        if let Some(target) = &target {
+            self.target = Some(target.clone());
+            self.settings.target_process = target.process.clone();
+            self.settings.target_title = target.title.clone();
+        }
         if let Err(error) = save_settings(&self.settings_path, &self.settings) {
             self.set_error(error);
             return;
         }
 
-        let mut enigo = match Enigo::new(&EnigoSettings::default()) {
-            Ok(enigo) => enigo,
-            Err(error) => {
-                self.set_error(format!("Не удалось подключить ввод: {error}"));
-                return;
-            }
+        let create_enigo = || {
+            Enigo::new(&EnigoSettings::default())
+                .map_err(|error| format!("Не удалось подключить ввод: {error}"))
         };
 
         let key_name = choice.name.clone();
-        self.worker = Some(PressWorker::spawn(choice, interval, move |key| {
-            enigo
-                .key(key, Direction::Press)
-                .map_err(|error| format!("Не удалось нажать клавишу: {error}"))?;
-            // Короткое удержание нужно, чтобы игра успела заметить нажатие.
-            thread::sleep(Duration::from_millis(50));
-            enigo
-                .key(key, Direction::Release)
-                .map_err(|error| format!("Не удалось отпустить клавишу: {error}"))
-        }));
-        self.status = format!("Работает: {key_name}, каждые {} с.", self.settings.interval);
+        let mode_name = mode_label(mode);
+        let worker = match mode {
+            InputMode::Active => match create_enigo() {
+                Ok(mut enigo) => PressWorker::spawn(choice, interval, move |key| {
+                    press_active(&mut enigo, key, hold)
+                }),
+                Err(error) => {
+                    self.set_error(error);
+                    return;
+                }
+            },
+            InputMode::AltTab => {
+                let target = target.expect("target checked above");
+                match create_enigo() {
+                    Ok(mut enigo) => PressWorker::spawn(choice, interval, move |key| {
+                        press_with_focus(target.hwnd, &mut enigo, key, hold)
+                    }),
+                    Err(error) => {
+                        self.set_error(error);
+                        return;
+                    }
+                }
+            }
+            InputMode::Background => {
+                let target = target.expect("target checked above");
+                let virtual_key = match choice.virtual_key() {
+                    Some(virtual_key) => virtual_key,
+                    None => {
+                        self.set_error("Эта клавиша не поддерживается в фоновом режиме.");
+                        return;
+                    }
+                };
+                PressWorker::spawn(choice, interval, move |_| {
+                    post_key(target.hwnd, virtual_key, hold)
+                })
+            }
+        };
+
+        self.worker = Some(worker);
+        self.status = format!(
+            "Работает: {key_name}, каждые {} с. Режим: {mode_name}.",
+            self.settings.interval.trim()
+        );
+
         if let Some(error) = &self.hotkey_error {
             self.status
                 .push_str(&format!("\nF8 недоступна: {error}. Окно не свёрнуто."));
-        } else {
+        } else if mode != InputMode::Background {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
+
         self.status_is_error = false;
     }
 
@@ -195,17 +306,17 @@ impl eframe::App for AntiAfkApp {
         egui::CentralPanel::default().show_inside(root_ui, |ui| {
             ui.add_space(8.0);
             ui.heading(egui::RichText::new("AntiAFK").size(28.0));
-            ui.label("Автоматические нажатия для активного окна игры");
-            ui.add_space(18.0);
+            ui.label("Автоматические нажатия клавиш для Windows");
+            ui.add_space(14.0);
 
             ui.add_enabled_ui(!self.is_running(), |ui| {
-                egui::Grid::new("settings_grid")
+                egui::Grid::new("main_grid")
                     .num_columns(2)
-                    .spacing([14.0, 12.0])
+                    .spacing([14.0, 10.0])
                     .show(ui, |ui| {
                         ui.label("Клавиша:");
                         ui.add_sized(
-                            [220.0, 26.0],
+                            [240.0, 26.0],
                             egui::TextEdit::singleline(&mut self.settings.key)
                                 .hint_text("space, w, e, enter, up, f1"),
                         );
@@ -213,14 +324,125 @@ impl eframe::App for AntiAfkApp {
 
                         ui.label("Интервал, секунды:");
                         ui.add_sized(
-                            [220.0, 26.0],
+                            [240.0, 26.0],
                             egui::TextEdit::singleline(&mut self.settings.interval).hint_text("30"),
                         );
                         ui.end_row();
+
+                        ui.label("Удержание:");
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut self.settings.hold_ms)
+                                    .range(10..=1000)
+                                    .speed(5.0)
+                                    .suffix(" мс"),
+                            );
+                            ui.label(egui::RichText::new("10–1000").small().weak());
+                        });
+                        ui.end_row();
+
+                        ui.label("Режим:");
+                        egui::ComboBox::from_id_salt("input_mode")
+                            .width(240.0)
+                            .selected_text(mode_label(self.settings.mode))
+                            .show_ui(ui, |ui| {
+                                for mode in InputMode::ALL {
+                                    ui.selectable_value(
+                                        &mut self.settings.mode,
+                                        mode,
+                                        mode_label(mode),
+                                    );
+                                }
+                            });
+                        ui.end_row();
                     });
+
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new(mode_hint(self.settings.mode))
+                        .small()
+                        .color(egui::Color32::GRAY),
+                );
+
+                ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(8.0);
+
+                ui.label(egui::RichText::new("Окно игры").strong());
+                ui.add_space(4.0);
+
+                let mut refresh_requested = false;
+                ui.horizontal(|ui| {
+                    let selected_text = self
+                        .target
+                        .as_ref()
+                        .map(window_label)
+                        .unwrap_or_else(|| "Не выбрано".to_owned());
+                    let mut picked = None;
+
+                    egui::ComboBox::from_id_salt("target_window")
+                        .width(360.0)
+                        .selected_text(selected_text)
+                        .show_ui(ui, |ui| {
+                            if self.windows.is_empty() {
+                                ui.label("Нет доступных окон");
+                            }
+                            for (index, window) in self.windows.iter().enumerate() {
+                                let selected = self
+                                    .target
+                                    .as_ref()
+                                    .is_some_and(|target| target.hwnd == window.hwnd);
+                                if ui
+                                    .selectable_label(selected, window_label(window))
+                                    .clicked()
+                                {
+                                    picked = Some(index);
+                                }
+                            }
+                        });
+
+                    if let Some(index) = picked {
+                        self.target = self.windows.get(index).cloned();
+                    }
+                    if ui.button("Обновить").clicked() {
+                        refresh_requested = true;
+                    }
+                });
+
+                if refresh_requested {
+                    self.refresh_windows();
+                }
+
+                let (target_status, target_color) = match &self.target {
+                    Some(target) if window_exists(target.hwnd) => (
+                        format!("Окно найдено: {}", target.process),
+                        egui::Color32::LIGHT_GREEN,
+                    ),
+                    Some(target) => (
+                        format!("Окно закрыто: {}", target.process),
+                        egui::Color32::LIGHT_RED,
+                    ),
+                    None => ("Окно не выбрано".to_owned(), egui::Color32::GRAY),
+                };
+                ui.label(egui::RichText::new(target_status).color(target_color));
+                if self.settings.mode == InputMode::Active {
+                    ui.label(
+                        egui::RichText::new("Для режима активного окна выбор не обязателен.")
+                            .small()
+                            .weak(),
+                    );
+                } else {
+                    ui.label(
+                        egui::RichText::new(
+                            "Игра выбирается один раз. После перезапуска игры нажмите «Обновить».",
+                        )
+                        .small()
+                        .weak(),
+                    );
+                }
             });
 
-            ui.add_space(20.0);
+            ui.add_space(16.0);
             let button_text = if self.is_running() {
                 "Остановить"
             } else {
@@ -235,7 +457,7 @@ impl eframe::App for AntiAfkApp {
                 self.toggle(&ctx);
             }
 
-            ui.add_space(14.0);
+            ui.add_space(12.0);
             let color = if self.status_is_error {
                 egui::Color32::LIGHT_RED
             } else if self.hotkey_error.is_some() {
@@ -246,16 +468,18 @@ impl eframe::App for AntiAfkApp {
                 egui::Color32::GRAY
             };
             ui.label(egui::RichText::new(&self.status).color(color));
+            if let Some(worker) = &self.worker {
+                ui.label(format!("Нажатий: {}", worker.press_count()));
+            }
+
             ui.add_space(10.0);
             ui.separator();
             if self.hotkey_error.is_some() {
-                ui.label("F8 недоступна — используйте кнопку");
-                ui.label("Окно приложения не сворачивается, чтобы остановка оставалась доступной.");
+                ui.label("F8 недоступна — используйте кнопку.");
+                ui.label("Окно не сворачивается, чтобы остановка оставалась доступной.");
             } else {
-                ui.label("F8 — запуск/остановка из любого окна");
-                ui.label(
-                    "Нажатия получает активное окно. Окно приложения сворачивается при запуске.",
-                );
+                ui.label("F8 — запуск/остановка из любого окна.");
+                ui.label(footer_hint(self.settings.mode));
             }
         });
     }
@@ -267,6 +491,48 @@ impl Drop for AntiAfkApp {
             let _ = worker.stop();
         }
     }
+}
+
+fn mode_label(mode: InputMode) -> &'static str {
+    match mode {
+        InputMode::Active => "Активное окно",
+        InputMode::AltTab => "Alt-Tab: краткий возврат",
+        InputMode::Background => "Фон: без активации",
+    }
+}
+
+fn mode_hint(mode: InputMode) -> &'static str {
+    match mode {
+        InputMode::Active => "Нажатие получает окно, которое сейчас в фокусе.",
+        InputMode::AltTab => {
+            "Каждое нажатие кратко переключает фокус на выбранную игру, затем возвращает прежнее окно."
+        }
+        InputMode::Background => {
+            "Сообщение клавиши отправляется прямо в окно игры. Игры с Raw Input могут его игнорировать."
+        }
+    }
+}
+
+fn footer_hint(mode: InputMode) -> &'static str {
+    match mode {
+        InputMode::Active => "При запуске окно приложения сворачивается.",
+        InputMode::AltTab => "Фокус возвращается после каждого нажатия.",
+        InputMode::Background => "Окно игры не активируется; окно приложения остаётся открытым.",
+    }
+}
+
+fn window_label(window: &WindowTarget) -> String {
+    let title = if window.title.chars().count() > 48 {
+        format!("{}...", window.title.chars().take(45).collect::<String>())
+    } else {
+        window.title.clone()
+    };
+    let process = if window.process.is_empty() {
+        "unknown"
+    } else {
+        &window.process
+    };
+    format!("{process} — {title}")
 }
 
 fn register_f8() -> Result<(GlobalHotKeyManager, u32), String> {
@@ -282,9 +548,8 @@ fn register_f8() -> Result<(GlobalHotKeyManager, u32), String> {
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([440.0, 330.0])
-            .with_resizable(false)
-            .with_maximize_button(false),
+            .with_inner_size([600.0, 600.0])
+            .with_min_inner_size([560.0, 580.0]),
         centered: true,
         ..Default::default()
     };

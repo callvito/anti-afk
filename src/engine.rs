@@ -1,5 +1,6 @@
 use crate::KeyChoice;
 use enigo::Key;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -9,6 +10,7 @@ pub struct PressWorker {
     stop_sender: Option<mpsc::Sender<()>>,
     handle: Option<JoinHandle<()>>,
     error: Arc<Mutex<Option<String>>>,
+    presses: Arc<AtomicU64>,
 }
 
 impl PressWorker {
@@ -19,13 +21,18 @@ impl PressWorker {
         let (stop_sender, stop_receiver) = mpsc::channel();
         let error = Arc::new(Mutex::new(None));
         let worker_error = Arc::clone(&error);
+        let presses = Arc::new(AtomicU64::new(0));
+        let worker_presses = Arc::clone(&presses);
 
         let handle = thread::spawn(move || {
             let result = (|| {
                 loop {
                     match stop_receiver.recv_timeout(interval) {
                         Ok(()) | Err(RecvTimeoutError::Disconnected) => break Ok(()),
-                        Err(RecvTimeoutError::Timeout) => sender(choice.key)?,
+                        Err(RecvTimeoutError::Timeout) => {
+                            sender(choice.key)?;
+                            worker_presses.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
                 }
             })();
@@ -42,6 +49,7 @@ impl PressWorker {
             stop_sender: Some(stop_sender),
             handle: Some(handle),
             error,
+            presses,
         }
     }
 
@@ -49,6 +57,10 @@ impl PressWorker {
         self.handle
             .as_ref()
             .is_some_and(|handle| !handle.is_finished())
+    }
+
+    pub fn press_count(&self) -> u64 {
+        self.presses.load(Ordering::Relaxed)
     }
 
     pub fn take_error(&self) -> Option<String> {
@@ -89,4 +101,12 @@ pub fn parse_interval(input: &str) -> Result<Duration, String> {
     }
 
     Ok(Duration::from_secs_f64(seconds))
+}
+
+pub fn parse_hold_ms(value: u32) -> Result<Duration, String> {
+    if !(10..=1000).contains(&value) {
+        return Err("Удержание должно быть от 10 до 1000 миллисекунд".to_owned());
+    }
+
+    Ok(Duration::from_millis(u64::from(value)))
 }
