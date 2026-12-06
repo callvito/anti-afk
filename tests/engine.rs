@@ -60,6 +60,16 @@ fn maps_virtual_keys_for_background_input() {
     assert_eq!(parse_key("f5").unwrap().virtual_key(), Some(0x74));
 }
 
+#[test]
+fn parses_extended_keys() {
+    assert_eq!(parse_key("capslock").unwrap().key, Key::Other(0x14));
+    assert_eq!(parse_key("num7").unwrap().key, Key::Other(0x67));
+    assert_eq!(parse_key("-").unwrap().key, Key::Other(0xBD));
+    assert_eq!(parse_key(";").unwrap().key, Key::Other(0xBA));
+    assert_eq!(parse_key("numadd").unwrap().virtual_key(), Some(0x6B));
+    assert_eq!(parse_key("printscreen").unwrap().virtual_key(), Some(0x2C));
+}
+
 fn receive_two_presses(worker: &PressWorker, receiver: &mpsc::Receiver<()>) {
     receiver
         .recv_timeout(Duration::from_secs(1))

@@ -10,12 +10,13 @@ use enigo::{Enigo, Key, Settings as EnigoSettings};
 use global_hotkey::hotkey::{Code, HotKey};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 struct AntiAfkApp {
     settings: AppSettings,
     settings_path: PathBuf,
     worker: Option<PressWorker>,
+    started_at: Option<Instant>,
     windows: Vec<WindowTarget>,
     target: Option<WindowTarget>,
     _hotkey_manager: Option<GlobalHotKeyManager>,
@@ -56,6 +57,7 @@ impl AntiAfkApp {
             settings,
             settings_path,
             worker: None,
+            started_at: None,
             windows: Vec::new(),
             target: None,
             _hotkey_manager: hotkey_manager,
@@ -142,6 +144,7 @@ impl AntiAfkApp {
         }
 
         let mut worker = self.worker.take().unwrap();
+        self.started_at = None;
         let worker_error = worker.take_error();
         let stop_result = worker.stop();
 
@@ -159,6 +162,26 @@ impl AntiAfkApp {
             match worker.stop() {
                 Ok(()) => self.set_stopped(),
                 Err(error) => self.set_error(error),
+            }
+        }
+        self.started_at = None;
+    }
+
+    fn select_fortnite(&mut self) {
+        self.refresh_windows();
+        let found = self
+            .windows
+            .iter()
+            .find(|window| window.process.to_lowercase().contains("fortnite"))
+            .cloned();
+        match found {
+            Some(found) => {
+                self.target = Some(found);
+                self.status = "Окно Fortnite выбрано.".to_owned();
+                self.status_is_error = false;
+            }
+            None => {
+                self.set_error("Окно Fortnite не найдено. Запустите игру и нажмите «Обновить».");
             }
         }
     }
@@ -331,18 +354,6 @@ impl AntiAfkApp {
                     return;
                 }
             },
-            InputMode::AltTab => {
-                let target = target.expect("target checked above");
-                match create_enigo() {
-                    Ok(mut enigo) => PressWorker::spawn(choice, interval, move |key| {
-                        press_with_focus(target.hwnd, &mut enigo, key, hold)
-                    }),
-                    Err(error) => {
-                        self.set_error(error);
-                        return;
-                    }
-                }
-            }
             InputMode::Background => {
                 let target = target.expect("target checked above");
                 let virtual_key = match choice.virtual_key() {
@@ -359,6 +370,7 @@ impl AntiAfkApp {
         };
 
         self.worker = Some(worker);
+        self.started_at = Some(Instant::now());
         self.status = format!(
             "Работает: {key_name}, каждые {} с. Режим: {mode_name}.",
             self.settings.interval.trim()
@@ -422,6 +434,18 @@ impl eframe::App for AntiAfkApp {
                                 {
                                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                                 }
+                                if ui
+                                    .button("Тема")
+                                    .on_hover_text("Переключить светлую и тёмную тему")
+                                    .clicked()
+                                {
+                                    let next = if ui.visuals().dark_mode {
+                                        egui::ThemePreference::Light
+                                    } else {
+                                        egui::ThemePreference::Dark
+                                    };
+                                    ctx.set_theme(next);
+                                }
                             },
                         );
                     });
@@ -446,12 +470,33 @@ impl eframe::App for AntiAfkApp {
 
                                     ui.label("");
                                     ui.horizontal_wrapped(|ui| {
-                                        for preset in ["Space", "W", "E", "Shift", "Ctrl", "1"] {
+                                        for preset in ["Space", "W", "A", "S", "D", "E", "Q", "R"] {
                                             if ui.small_button(preset).clicked() {
                                                 self.settings.key = preset.to_lowercase();
                                             }
                                         }
                                     });
+                                    ui.end_row();
+
+                                    ui.label("");
+                                    ui.horizontal_wrapped(|ui| {
+                                        for preset in
+                                            ["Shift", "Ctrl", "Alt", "Tab", "Enter", "1", "2", "3"]
+                                        {
+                                            if ui.small_button(preset).clicked() {
+                                                self.settings.key = preset.to_lowercase();
+                                            }
+                                        }
+                                    });
+                                    ui.end_row();
+
+                                    ui.label("");
+                                    let (preview, preview_color) = key_preview(&self.settings.key);
+                                    ui.label(
+                                        egui::RichText::new(preview)
+                                            .small()
+                                            .color(preview_color),
+                                    );
                                     ui.end_row();
 
                                     ui.label("Интервал, секунды:");
@@ -496,19 +541,21 @@ impl eframe::App for AntiAfkApp {
                             ui.set_min_width(ui.available_width());
                             ui.label(egui::RichText::new("Режим ввода").strong());
                             ui.add_space(6.0);
-                            egui::ComboBox::from_id_salt("input_mode")
-                                .width(280.0)
-                                .selected_text(mode_label(self.settings.mode))
-                                .show_ui(ui, |ui| {
-                                    for mode in InputMode::ALL {
-                                        ui.selectable_value(
-                                            &mut self.settings.mode,
-                                            mode,
-                                            mode_label(mode),
-                                        );
+                            ui.horizontal_wrapped(|ui| {
+                                for mode in InputMode::ALL {
+                                    let selected = self.settings.mode == mode;
+                                    if ui
+                                        .selectable_label(
+                                            selected,
+                                            egui::RichText::new(mode_label(mode)).size(15.0),
+                                        )
+                                        .on_hover_text(mode_hint(mode))
+                                        .clicked()
+                                    {
+                                        self.settings.mode = mode;
                                     }
-                                });
-                            ui.add_space(4.0);
+                                }
+                            });                            ui.add_space(4.0);
                             ui.label(
                                 egui::RichText::new(mode_hint(self.settings.mode))
                                     .small()
@@ -526,6 +573,13 @@ impl eframe::App for AntiAfkApp {
                                     |ui| {
                                         if ui.button("Обновить").clicked() {
                                             self.refresh_windows();
+                                        }
+                                        if ui
+                                            .button("Fortnite")
+                                            .on_hover_text("Найти и выбрать окно игры")
+                                            .clicked()
+                                        {
+                                            self.select_fortnite();
                                         }
                                     },
                                 );
@@ -615,7 +669,7 @@ impl eframe::App for AntiAfkApp {
                             if ui
                                 .button("Проверить")
                                 .on_hover_text(
-                                    "Одно нажатие в выбранное окно. Фокус кратко переходит в игру.",
+                                    "Одно нажатие в выбранное окно. В обычном режиме фокус кратко переходит в игру.",
                                 )
                                 .clicked()
                             {
@@ -657,6 +711,12 @@ impl eframe::App for AntiAfkApp {
                                     .strong(),
                             );
                         }
+                        if let Some(started) = self.started_at {
+                            ui.label(format!(
+                                "В работе: {}",
+                                format_elapsed(started.elapsed().as_secs())
+                            ));
+                        }
                     });
 
                     ui.add_space(10.0);
@@ -688,17 +748,15 @@ impl Drop for AntiAfkApp {
 
 fn mode_label(mode: InputMode) -> &'static str {
     match mode {
-        InputMode::Active => "Активное окно",
-        InputMode::AltTab => "Alt-Tab: краткий возврат",
+        InputMode::Active => "Обычный",
         InputMode::Background => "Фон: без активации",
     }
 }
 
 fn mode_hint(mode: InputMode) -> &'static str {
     match mode {
-        InputMode::Active => "Нажатие получает окно, которое сейчас в фокусе.",
-        InputMode::AltTab => {
-            "Каждое нажатие кратко переключает фокус на выбранную игру, затем возвращает прежнее окно."
+        InputMode::Active => {
+            "Нажатие получает окно, которое сейчас в фокусе. Игра должна быть на переднем плане."
         }
         InputMode::Background => {
             "Сообщение клавиши отправляется прямо в окно игры. Игры с Raw Input могут его игнорировать."
@@ -709,8 +767,32 @@ fn mode_hint(mode: InputMode) -> &'static str {
 fn footer_hint(mode: InputMode) -> &'static str {
     match mode {
         InputMode::Active => "При запуске окно приложения сворачивается.",
-        InputMode::AltTab => "Фокус возвращается после каждого нажатия.",
         InputMode::Background => "Окно игры не активируется; окно приложения остаётся открытым.",
+    }
+}
+
+fn key_preview(input: &str) -> (String, egui::Color32) {
+    match parse_key(input) {
+        Ok(choice) if choice.key == Key::F8 => (
+            "F8 зарезервирована для старта и остановки".to_owned(),
+            egui::Color32::YELLOW,
+        ),
+        Ok(choice) => (
+            format!("Клавиша: {}", choice.name),
+            egui::Color32::LIGHT_GREEN,
+        ),
+        Err(_) => ("Неизвестная клавиша".to_owned(), egui::Color32::LIGHT_RED),
+    }
+}
+
+fn format_elapsed(total_seconds: u64) -> String {
+    let hours = total_seconds / 3600;
+    let minutes = (total_seconds % 3600) / 60;
+    let seconds = total_seconds % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes:02}:{seconds:02}")
     }
 }
 

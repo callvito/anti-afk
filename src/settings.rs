@@ -10,12 +10,12 @@ pub const DEFAULT_HOLD_MS: u32 = 50;
 pub enum InputMode {
     #[default]
     Active,
-    AltTab,
+    #[serde(alias = "alt_tab")]
     Background,
 }
 
 impl InputMode {
-    pub const ALL: [Self; 3] = [Self::Active, Self::AltTab, Self::Background];
+    pub const ALL: [Self; 2] = [Self::Active, Self::Background];
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

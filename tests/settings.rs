@@ -51,6 +51,18 @@ fn missing_settings_use_defaults() {
 }
 
 #[test]
+fn legacy_alt_tab_mode_maps_to_background() {
+    let path = test_path("settings-alt-tab");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, r#"{"key":"space","interval":"30","mode":"alt_tab"}"#).unwrap();
+
+    let loaded = load_settings(&path).unwrap();
+
+    assert_eq!(loaded.mode, InputMode::Background);
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn malformed_settings_return_error() {
     let path = test_path("settings-malformed");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
