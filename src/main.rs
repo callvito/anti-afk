@@ -10,6 +10,7 @@ use enigo::{Enigo, Key, Settings as EnigoSettings};
 use global_hotkey::hotkey::{Code, HotKey};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 struct AntiAfkApp {
@@ -28,6 +29,7 @@ struct AntiAfkApp {
 
 impl AntiAfkApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        install_fonts(&cc.egui_ctx);
         configure_styles(&cc.egui_ctx);
         apply_theme(&cc.egui_ctx, true);
         let settings_path = default_settings_path();
@@ -424,6 +426,12 @@ impl eframe::App for AntiAfkApp {
                     .inner_margin(egui::Margin::symmetric(16, 10)),
             )
             .show_inside(root_ui, |ui| {
+                let rect = ui.max_rect();
+                ui.painter().hline(
+                    rect.x_range(),
+                    rect.top(),
+                    egui::Stroke::new(1.0_f32, p.line),
+                );
                 if self.primary_action(ui, &p) {
                     self.toggle(&ctx);
                 }
@@ -436,7 +444,11 @@ impl eframe::App for AntiAfkApp {
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(p.bg))
+            .frame(
+                egui::Frame::NONE
+                    .fill(p.bg)
+                    .inner_margin(egui::Margin::symmetric(16, 0)),
+            )
             .show_inside(root_ui, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
@@ -467,35 +479,35 @@ impl AntiAfkApp {
     fn status_card(&self, ui: &mut egui::Ui, p: &Palette) {
         let running = self.is_running();
         let (label, color) = if self.status_is_error {
-            ("ОШИБКА", p.danger)
+            ("Ошибка", p.danger)
         } else if running {
-            ("РАБОТАЕТ", p.accent)
+            ("Работает", p.accent)
         } else if self.hotkey_error.is_some() {
-            ("ВНИМАНИЕ", p.warn)
+            ("Внимание", p.warn)
         } else {
-            ("ОСТАНОВЛЕНО", p.muted)
+            ("Остановлено", p.muted)
         };
         let dot_color = if running {
             let time = ui.input(|input| input.time) as f32;
-            color.gamma_multiply(0.55 + 0.45 * (time * 2.4).sin().abs())
+            color.gamma_multiply(0.6 + 0.4 * (time * 2.2).sin().abs())
         } else {
             color
         };
 
-        card_frame(p, color.gamma_multiply(0.45)).show(ui, |ui| {
+        card_frame(p, p.line).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 dot(ui, dot_color);
                 ui.add_space(2.0);
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new(label).size(10.5).strong().color(color));
-                    ui.label(egui::RichText::new(&self.status).size(13.0).color(p.text));
+                    ui.label(egui::RichText::new(label).size(11.0).color(color));
+                    ui.label(egui::RichText::new(&self.status).size(13.5).color(p.text));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(started) = self.started_at {
                         ui.label(
                             egui::RichText::new(format_elapsed(started.elapsed().as_secs()))
-                                .size(23.0)
+                                .size(21.0)
                                 .monospace()
                                 .color(p.text),
                         );
@@ -503,13 +515,12 @@ impl AntiAfkApp {
                 });
             });
             if running && let Some(worker) = &self.worker {
-                ui.add_space(5.0);
+                ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         egui::RichText::new(format!("{} нажатий", worker.press_count()))
                             .size(11.5)
-                            .strong()
-                            .color(p.accent),
+                            .color(p.text),
                     );
                     ui.label(egui::RichText::new("·").size(11.5).color(p.muted));
                     ui.label(
@@ -525,15 +536,17 @@ impl AntiAfkApp {
     fn key_card(&mut self, ui: &mut egui::Ui, p: &Palette) {
         card(ui, p, |ui| {
             ui.horizontal(|ui| {
-                section_title(ui, p, "КЛАВИША");
+                section_title(ui, p, "Клавиша");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (preview, hint) = key_preview(&self.settings.key);
-                    let color = match hint {
-                        KeyHint::Ok => p.accent,
-                        KeyHint::Reserved => p.warn,
-                        KeyHint::Invalid => p.danger,
-                    };
-                    ui.label(egui::RichText::new(preview).size(11.0).color(color));
+                    if hint != KeyHint::Ok {
+                        let color = match hint {
+                            KeyHint::Ok => p.muted,
+                            KeyHint::Reserved => p.warn,
+                            KeyHint::Invalid => p.danger,
+                        };
+                        ui.label(egui::RichText::new(preview).size(11.0).color(color));
+                    }
                 });
             });
             ui.add_space(6.0);
@@ -564,7 +577,7 @@ impl AntiAfkApp {
 
     fn timing_card(&mut self, ui: &mut egui::Ui, p: &Palette) {
         card(ui, p, |ui| {
-            section_title(ui, p, "ТЕМП");
+            section_title(ui, p, "Темп");
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
@@ -617,7 +630,7 @@ impl AntiAfkApp {
 
     fn mode_card(&mut self, ui: &mut egui::Ui, p: &Palette) {
         card(ui, p, |ui| {
-            section_title(ui, p, "РЕЖИМ");
+            section_title(ui, p, "Режим");
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
@@ -627,18 +640,19 @@ impl AntiAfkApp {
                 ] {
                     let selected = self.settings.mode == mode;
                     let button = egui::Button::new(
-                        egui::RichText::new(label)
-                            .size(14.0)
-                            .strong()
-                            .color(if selected { p.accent_text } else { p.text }),
+                        egui::RichText::new(label).size(13.5).color(if selected {
+                            p.text
+                        } else {
+                            p.muted
+                        }),
                     )
-                    .fill(if selected { p.accent } else { p.field })
+                    .fill(if selected { p.accent_faint } else { p.field })
                     .stroke(egui::Stroke::new(
                         1.0_f32,
                         if selected { p.accent } else { p.line },
                     ))
-                    .corner_radius(egui::CornerRadius::same(9))
-                    .min_size(egui::vec2(width, 34.0));
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .min_size(egui::vec2(width, 32.0));
                     if ui.add(button).on_hover_text(mode_hint(mode)).clicked() {
                         self.settings.mode = mode;
                     }
@@ -656,7 +670,7 @@ impl AntiAfkApp {
     fn window_card(&mut self, ui: &mut egui::Ui, p: &Palette) {
         card(ui, p, |ui| {
             ui.horizontal(|ui| {
-                section_title(ui, p, "ОКНО ИГРЫ");
+                section_title(ui, p, "Окно игры");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("Обновить").clicked() {
                         self.refresh_windows();
@@ -729,25 +743,17 @@ impl AntiAfkApp {
 
     fn primary_action(&self, ui: &mut egui::Ui, p: &Palette) -> bool {
         let running = self.is_running();
-        let (text, fill, text_color) = if running {
-            (
-                "Остановить",
-                egui::Color32::from_rgb(176, 45, 45),
-                egui::Color32::WHITE,
-            )
+        let (text, fill, stroke, text_color) = if running {
+            ("Остановить", p.field, p.danger, p.danger)
         } else {
-            ("Запустить", p.accent, p.accent_text)
+            ("Запустить", p.accent, p.accent, p.accent_text)
         };
         let response = ui.add_sized(
-            [ui.available_width(), 46.0],
-            egui::Button::new(
-                egui::RichText::new(text)
-                    .size(16.5)
-                    .strong()
-                    .color(text_color),
-            )
-            .fill(fill)
-            .corner_radius(egui::CornerRadius::same(12)),
+            [ui.available_width(), 44.0],
+            egui::Button::new(egui::RichText::new(text).size(15.5).color(text_color))
+                .fill(fill)
+                .stroke(egui::Stroke::new(1.0_f32, stroke))
+                .corner_radius(egui::CornerRadius::same(10)),
         );
         if response.clicked() {
             response.surrender_focus();
@@ -840,37 +846,67 @@ struct Palette {
 }
 
 const DARK: Palette = Palette {
-    bg: egui::Color32::from_rgb(10, 12, 10),
-    card: egui::Color32::from_rgb(18, 21, 18),
-    field: egui::Color32::from_rgb(24, 28, 24),
-    hover: egui::Color32::from_rgb(32, 37, 32),
-    line: egui::Color32::from_rgb(40, 46, 40),
-    text: egui::Color32::from_rgb(233, 239, 231),
-    muted: egui::Color32::from_rgb(143, 153, 141),
-    accent: egui::Color32::from_rgb(166, 255, 89),
-    accent_text: egui::Color32::from_rgb(12, 24, 4),
-    accent_faint: egui::Color32::from_rgb(27, 38, 20),
-    danger: egui::Color32::from_rgb(255, 107, 107),
-    warn: egui::Color32::from_rgb(255, 196, 87),
+    bg: egui::Color32::from_rgb(17, 18, 19),
+    card: egui::Color32::from_rgb(24, 26, 28),
+    field: egui::Color32::from_rgb(31, 34, 37),
+    hover: egui::Color32::from_rgb(39, 43, 46),
+    line: egui::Color32::from_rgb(45, 49, 52),
+    text: egui::Color32::from_rgb(214, 218, 222),
+    muted: egui::Color32::from_rgb(139, 145, 151),
+    accent: egui::Color32::from_rgb(196, 202, 208),
+    accent_text: egui::Color32::from_rgb(20, 22, 24),
+    accent_faint: egui::Color32::from_rgb(36, 40, 43),
+    danger: egui::Color32::from_rgb(214, 132, 126),
+    warn: egui::Color32::from_rgb(210, 178, 116),
 };
 
 const LIGHT: Palette = Palette {
-    bg: egui::Color32::from_rgb(245, 247, 242),
-    card: egui::Color32::from_rgb(255, 255, 255),
-    field: egui::Color32::from_rgb(239, 242, 236),
-    hover: egui::Color32::from_rgb(232, 237, 228),
-    line: egui::Color32::from_rgb(213, 220, 208),
-    text: egui::Color32::from_rgb(24, 31, 21),
-    muted: egui::Color32::from_rgb(101, 112, 97),
-    accent: egui::Color32::from_rgb(63, 125, 0),
-    accent_text: egui::Color32::WHITE,
-    accent_faint: egui::Color32::from_rgb(232, 245, 217),
-    danger: egui::Color32::from_rgb(190, 40, 40),
-    warn: egui::Color32::from_rgb(158, 105, 0),
+    bg: egui::Color32::from_rgb(237, 239, 241),
+    card: egui::Color32::from_rgb(248, 249, 250),
+    field: egui::Color32::from_rgb(237, 239, 241),
+    hover: egui::Color32::from_rgb(228, 231, 234),
+    line: egui::Color32::from_rgb(212, 216, 220),
+    text: egui::Color32::from_rgb(32, 35, 38),
+    muted: egui::Color32::from_rgb(111, 118, 125),
+    accent: egui::Color32::from_rgb(48, 53, 58),
+    accent_text: egui::Color32::from_rgb(247, 248, 249),
+    accent_faint: egui::Color32::from_rgb(227, 230, 233),
+    danger: egui::Color32::from_rgb(166, 76, 70),
+    warn: egui::Color32::from_rgb(140, 105, 45),
 };
 
 fn palette(ui: &egui::Ui) -> Palette {
     if ui.visuals().dark_mode { DARK } else { LIGHT }
+}
+
+fn install_fonts(ctx: &egui::Context) {
+    let windir = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("C:\\Windows"));
+    let mut fonts = egui::FontDefinitions::default();
+    let mut loaded = false;
+
+    for (name, file, family) in [
+        ("segoe", "segoeui.ttf", egui::FontFamily::Proportional),
+        ("consolas", "consola.ttf", egui::FontFamily::Monospace),
+    ] {
+        let Ok(bytes) = std::fs::read(windir.join("Fonts").join(file)) else {
+            continue;
+        };
+        fonts
+            .font_data
+            .insert(name.to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .insert(0, name.to_owned());
+        loaded = true;
+    }
+
+    if loaded {
+        ctx.set_fonts(fonts);
+    }
 }
 
 fn style_for(dark: bool) -> egui::Style {
@@ -893,7 +929,7 @@ fn style_for(dark: bool) -> egui::Style {
     visuals.warn_fg_color = p.warn;
     visuals.error_fg_color = p.danger;
 
-    let radius = egui::CornerRadius::same(10);
+    let radius = egui::CornerRadius::same(9);
     for widget in [
         &mut visuals.widgets.noninteractive,
         &mut visuals.widgets.inactive,
@@ -916,7 +952,7 @@ fn style_for(dark: bool) -> egui::Style {
 
     visuals.widgets.hovered.bg_fill = p.hover;
     visuals.widgets.hovered.weak_bg_fill = p.hover;
-    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, p.accent);
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, p.accent.gamma_multiply(0.45));
     visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, p.text);
 
     visuals.widgets.active.bg_fill = p.accent;
@@ -925,13 +961,13 @@ fn style_for(dark: bool) -> egui::Style {
     visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, p.accent_text);
 
     visuals.widgets.open = visuals.widgets.hovered;
-    visuals.window_corner_radius = egui::CornerRadius::same(14);
-    visuals.menu_corner_radius = egui::CornerRadius::same(12);
+    visuals.window_corner_radius = egui::CornerRadius::same(12);
+    visuals.menu_corner_radius = egui::CornerRadius::same(10);
     visuals.window_shadow = egui::epaint::Shadow {
-        offset: [0, 10],
-        blur: 30,
+        offset: [0, 8],
+        blur: 26,
         spread: 0,
-        color: egui::Color32::from_black_alpha(if dark { 120 } else { 40 }),
+        color: egui::Color32::from_black_alpha(if dark { 90 } else { 30 }),
     };
     visuals.popup_shadow = visuals.window_shadow;
 
@@ -939,25 +975,25 @@ fn style_for(dark: bool) -> egui::Style {
         visuals,
         ..Default::default()
     };
-    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-    style.spacing.button_padding = egui::vec2(12.0, 7.0);
-    style.spacing.interact_size.y = 32.0;
-    style.animation_time = 0.14;
+    style.spacing.item_spacing = egui::vec2(8.0, 7.0);
+    style.spacing.button_padding = egui::vec2(11.0, 6.0);
+    style.spacing.interact_size.y = 30.0;
+    style.animation_time = 0.16;
     style
         .text_styles
-        .insert(egui::TextStyle::Heading, egui::FontId::proportional(26.0));
+        .insert(egui::TextStyle::Heading, egui::FontId::proportional(24.0));
     style
         .text_styles
         .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
     style
         .text_styles
-        .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
+        .insert(egui::TextStyle::Button, egui::FontId::proportional(13.5));
     style
         .text_styles
         .insert(egui::TextStyle::Small, egui::FontId::proportional(11.5));
     style
         .text_styles
-        .insert(egui::TextStyle::Monospace, egui::FontId::monospace(13.0));
+        .insert(egui::TextStyle::Monospace, egui::FontId::monospace(12.5));
     style
 }
 
@@ -983,8 +1019,8 @@ fn card_frame(p: &Palette, border: egui::Color32) -> egui::Frame {
     egui::Frame::NONE
         .fill(p.card)
         .stroke(egui::Stroke::new(1.0_f32, border))
-        .corner_radius(egui::CornerRadius::same(14))
-        .inner_margin(egui::Margin::symmetric(16, 13))
+        .corner_radius(egui::CornerRadius::same(12))
+        .inner_margin(egui::Margin::symmetric(15, 12))
 }
 
 fn card(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui)) {
@@ -997,17 +1033,8 @@ fn card(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui)) {
 fn header(ui: &mut egui::Ui, ctx: &egui::Context, p: &Palette) {
     let mut toggle_theme = false;
     ui.horizontal(|ui| {
-        let (bar, _) = ui.allocate_exact_size(egui::vec2(4.0, 34.0), egui::Sense::hover());
-        ui.painter()
-            .rect_filled(bar, egui::CornerRadius::same(2), p.accent);
-        ui.add_space(4.0);
         ui.vertical(|ui| {
-            ui.label(
-                egui::RichText::new("AntiAFK")
-                    .size(27.0)
-                    .strong()
-                    .color(p.text),
-            );
+            ui.label(egui::RichText::new("AntiAFK").size(24.0).color(p.text));
             ui.label(
                 egui::RichText::new("автонажатия · windows")
                     .size(11.5)
@@ -1015,15 +1042,20 @@ fn header(ui: &mut egui::Ui, ctx: &egui::Context, p: &Palette) {
             );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let minimize =
+                egui::Button::new(egui::RichText::new("Свернуть").size(12.5).color(p.muted))
+                    .frame(false);
             if ui
-                .button("Свернуть")
+                .add(minimize)
                 .on_hover_text("Свернуть окно, не запуская нажатия")
                 .clicked()
             {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             }
+            let theme = egui::Button::new(egui::RichText::new("Тема").size(12.5).color(p.muted))
+                .frame(false);
             if ui
-                .button("Тема")
+                .add(theme)
                 .on_hover_text("Переключить светлую и тёмную тему")
                 .clicked()
             {
@@ -1037,27 +1069,27 @@ fn header(ui: &mut egui::Ui, ctx: &egui::Context, p: &Palette) {
 }
 
 fn section_title(ui: &mut egui::Ui, p: &Palette, text: &str) {
-    ui.label(egui::RichText::new(text).size(10.5).strong().color(p.muted));
+    ui.label(egui::RichText::new(text).size(11.0).color(p.muted));
 }
 
 fn dot(ui: &mut egui::Ui, color: egui::Color32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-    ui.painter().circle_filled(rect.center(), 4.0, color);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 3.5, color);
 }
 
 fn chip(ui: &mut egui::Ui, label: &str, selected: bool, p: &Palette) -> bool {
     ui.add(
         egui::Button::new(egui::RichText::new(label).size(12.0).color(if selected {
-            p.accent_text
-        } else {
             p.text
+        } else {
+            p.muted
         }))
-        .fill(if selected { p.accent } else { p.field })
+        .fill(if selected { p.accent_faint } else { p.field })
         .stroke(egui::Stroke::new(
             1.0_f32,
             if selected { p.accent } else { p.line },
         ))
-        .corner_radius(egui::CornerRadius::same(8))
+        .corner_radius(egui::CornerRadius::same(7))
         .min_size(egui::vec2(0.0, 26.0))
         .small(),
     )
@@ -1094,6 +1126,7 @@ fn mode_hint(mode: InputMode) -> &'static str {
     }
 }
 
+#[derive(PartialEq, Eq)]
 enum KeyHint {
     Ok,
     Reserved,
