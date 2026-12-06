@@ -1,0 +1,11 @@
+/target/
+/artifacts/
+/.cargo/
+/.rustup/
+/.toolchain-check/
+/.toolchains/
+/.venv/
+/tools/
+/dist/
+__pycache__/
+*.pyc

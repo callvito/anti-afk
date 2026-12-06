@@ -1,0 +1,92 @@
+use crate::KeyChoice;
+use enigo::Key;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+pub struct PressWorker {
+    stop_sender: Option<mpsc::Sender<()>>,
+    handle: Option<JoinHandle<()>>,
+    error: Arc<Mutex<Option<String>>>,
+}
+
+impl PressWorker {
+    pub fn spawn<F>(choice: KeyChoice, interval: Duration, mut sender: F) -> Self
+    where
+        F: FnMut(Key) -> Result<(), String> + Send + 'static,
+    {
+        let (stop_sender, stop_receiver) = mpsc::channel();
+        let error = Arc::new(Mutex::new(None));
+        let worker_error = Arc::clone(&error);
+
+        let handle = thread::spawn(move || {
+            let result = (|| {
+                loop {
+                    match stop_receiver.recv_timeout(interval) {
+                        Ok(()) | Err(RecvTimeoutError::Disconnected) => break Ok(()),
+                        Err(RecvTimeoutError::Timeout) => sender(choice.key)?,
+                    }
+                }
+            })();
+
+            if let Err(message) = result {
+                let mut slot = worker_error
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *slot = Some(message);
+            }
+        });
+
+        Self {
+            stop_sender: Some(stop_sender),
+            handle: Some(handle),
+            error,
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.handle
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished())
+    }
+
+    pub fn take_error(&self) -> Option<String> {
+        self.error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+
+    pub fn stop(&mut self) -> Result<(), String> {
+        if let Some(sender) = self.stop_sender.take() {
+            let _ = sender.send(());
+        }
+        if let Some(handle) = self.handle.take() {
+            handle
+                .join()
+                .map_err(|_| "Поток автонажатий завершился с паникой".to_owned())?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for PressWorker {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+pub fn parse_interval(input: &str) -> Result<Duration, String> {
+    let seconds = input
+        .trim()
+        .replace(',', ".")
+        .parse::<f64>()
+        .map_err(|_| "Интервал должен быть числом от 0,1 до 3600 секунд".to_owned())?;
+
+    if !seconds.is_finite() || !(0.1..=3600.0).contains(&seconds) {
+        return Err("Интервал должен быть от 0,1 до 3600 секунд".to_owned());
+    }
+
+    Ok(Duration::from_secs_f64(seconds))
+}

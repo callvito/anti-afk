@@ -1,0 +1,83 @@
+use enigo::Key;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyChoice {
+    pub name: String,
+    pub key: Key,
+}
+
+impl KeyChoice {
+    pub fn new(name: impl Into<String>, key: Key) -> Self {
+        Self {
+            name: name.into(),
+            key,
+        }
+    }
+}
+
+pub fn parse_key(input: &str) -> Result<KeyChoice, String> {
+    let normalized = input.trim().to_lowercase();
+
+    if normalized.chars().count() == 1 {
+        let character = normalized.chars().next().unwrap();
+        if character.is_ascii_alphanumeric() {
+            let virtual_key = character.to_ascii_uppercase() as u32;
+            return Ok(KeyChoice::new(
+                character.to_string(),
+                Key::Other(virtual_key),
+            ));
+        }
+    }
+
+    if let Some(number) = normalized
+        .strip_prefix('f')
+        .and_then(|value| value.parse::<u8>().ok())
+    {
+        let key = match number {
+            1 => Some(Key::F1),
+            2 => Some(Key::F2),
+            3 => Some(Key::F3),
+            4 => Some(Key::F4),
+            5 => Some(Key::F5),
+            6 => Some(Key::F6),
+            7 => Some(Key::F7),
+            8 => Some(Key::F8),
+            9 => Some(Key::F9),
+            10 => Some(Key::F10),
+            11 => Some(Key::F11),
+            12 => Some(Key::F12),
+            _ => None,
+        };
+        if let Some(key) = key {
+            return Ok(KeyChoice::new(normalized, key));
+        }
+    }
+
+    let (name, key) = match normalized.as_str() {
+        "space" | "пробел" => ("space", Key::Space),
+        "enter" | "return" | "ввод" => ("enter", Key::Return),
+        "escape" | "esc" => ("escape", Key::Escape),
+        "tab" => ("tab", Key::Tab),
+        "backspace" => ("backspace", Key::Backspace),
+        "shift" => ("shift", Key::Shift),
+        "ctrl" | "control" => ("ctrl", Key::Control),
+        "alt" => ("alt", Key::Alt),
+        "up" | "uparrow" => ("up", Key::UpArrow),
+        "down" | "downarrow" => ("down", Key::DownArrow),
+        "left" | "leftarrow" => ("left", Key::LeftArrow),
+        "right" | "rightarrow" => ("right", Key::RightArrow),
+        "insert" | "ins" => ("insert", Key::Insert),
+        "delete" | "del" => ("delete", Key::Delete),
+        "home" => ("home", Key::Home),
+        "end" => ("end", Key::End),
+        "pageup" => ("pageup", Key::PageUp),
+        "pagedown" => ("pagedown", Key::PageDown),
+        _ => {
+            return Err(format!(
+                "Неизвестная клавиша \"{input}\". Примеры: space, w, e, enter, up, f1."
+            ));
+        }
+    };
+
+    Ok(KeyChoice::new(name, key))
+}
