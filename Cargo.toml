@@ -1,8 +1,8 @@
 [package]
 name = "anti-afk"
-version = "1.4.1"
+version = "2.0.0"
 edition = "2024"
-description = "Настраиваемые автоматические нажатия клавиш для Windows"
+description = "Windows auto key-press app with a background and active input mode"
 license = "MIT"
 
 [dependencies]

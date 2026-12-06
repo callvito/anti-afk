@@ -267,28 +267,6 @@ impl AntiAfkApp {
         self.status_is_error = false;
     }
 
-    fn open_settings_folder(&mut self) {
-        let folder = self
-            .settings_path
-            .parent()
-            .map(|parent| parent.to_path_buf())
-            .unwrap_or_else(|| PathBuf::from("."));
-        if let Err(error) = std::fs::create_dir_all(&folder) {
-            self.set_error(format!(
-                "Не удалось создать папку настроек {}: {error}",
-                folder.display()
-            ));
-            return;
-        }
-        match std::process::Command::new("explorer").arg(&folder).spawn() {
-            Ok(_) => {
-                self.status = format!("Открыта папка {}", folder.display());
-                self.status_is_error = false;
-            }
-            Err(error) => self.set_error(format!("Не удалось открыть папку настроек: {error}")),
-        }
-    }
-
     fn start(&mut self, ctx: &egui::Context) {
         let choice = match parse_key(&self.settings.key) {
             Ok(choice) => choice,
@@ -607,9 +585,6 @@ impl AntiAfkApp {
                             .speed(5.0),
                     );
                 });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new("10–1000 мс").size(10.5).color(p.muted));
-                });
             });
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
@@ -732,12 +707,6 @@ impl AntiAfkApp {
                         .color(target_color),
                 );
             });
-            let hint = if self.settings.mode == InputMode::Active {
-                "Нужно только для кнопки «Проверить»."
-            } else {
-                "Игра выбирается один раз. После перезапуска нажмите «Обновить»."
-            };
-            ui.label(egui::RichText::new(hint).size(10.5).color(p.muted));
         });
     }
 
@@ -786,13 +755,6 @@ impl AntiAfkApp {
                 .clicked()
             {
                 self.reset_settings();
-            }
-            if ui
-                .button("Папка настроек")
-                .on_hover_text("Открыть %APPDATA%\\AntiAFK")
-                .clicked()
-            {
-                self.open_settings_folder();
             }
         });
     }
@@ -1033,25 +995,8 @@ fn card(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui)) {
 fn header(ui: &mut egui::Ui, ctx: &egui::Context, p: &Palette) {
     let mut toggle_theme = false;
     ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(egui::RichText::new("AntiAFK").size(24.0).color(p.text));
-            ui.label(
-                egui::RichText::new("автонажатия · windows")
-                    .size(11.5)
-                    .color(p.muted),
-            );
-        });
+        ui.label(egui::RichText::new("AntiAFK").size(22.0).color(p.text));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let minimize =
-                egui::Button::new(egui::RichText::new("Свернуть").size(12.5).color(p.muted))
-                    .frame(false);
-            if ui
-                .add(minimize)
-                .on_hover_text("Свернуть окно, не запуская нажатия")
-                .clicked()
-            {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-            }
             let theme = egui::Button::new(egui::RichText::new("Тема").size(12.5).color(p.muted))
                 .frame(false);
             if ui
@@ -1184,11 +1129,51 @@ fn register_f8() -> Result<(GlobalHotKeyManager, u32), String> {
     Ok((manager, hotkey.id()))
 }
 
+const ICON_SIZE: u32 = 64;
+
+fn app_icon() -> egui::IconData {
+    let center = ICON_SIZE as f32 / 2.0;
+    let mut rgba = Vec::with_capacity((ICON_SIZE * ICON_SIZE * 4) as usize);
+    for y in 0..ICON_SIZE {
+        for x in 0..ICON_SIZE {
+            let pixel = icon_pixel(x as f32 + 0.5 - center, y as f32 + 0.5 - center);
+            rgba.extend_from_slice(&pixel);
+        }
+    }
+    egui::IconData {
+        rgba,
+        width: ICON_SIZE,
+        height: ICON_SIZE,
+    }
+}
+
+fn icon_pixel(dx: f32, dy: f32) -> [u8; 4] {
+    const HALF: f32 = 30.0;
+    const RADIUS: f32 = 13.0;
+    const BG: [u8; 4] = [24, 26, 28, 255];
+    const FG: [u8; 4] = [214, 218, 222, 255];
+
+    let qx = dx.abs() - (HALF - RADIUS);
+    let qy = dy.abs() - (HALF - RADIUS);
+    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - RADIUS;
+    if outside > 0.0 {
+        return [0, 0, 0, 0];
+    }
+
+    let dist = (dx * dx + dy * dy).sqrt();
+    if (dist - 17.0).abs() <= 2.0 || dist <= 6.0 {
+        FG
+    } else {
+        BG
+    }
+}
+
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([640.0, 860.0])
-            .with_min_inner_size([560.0, 560.0]),
+            .with_min_inner_size([560.0, 560.0])
+            .with_icon(app_icon()),
         centered: true,
         ..Default::default()
     };
@@ -1203,6 +1188,17 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_icon_is_square_rgba_with_center_dot() {
+        let icon = app_icon();
+        assert_eq!(icon.width, ICON_SIZE);
+        assert_eq!(icon.height, ICON_SIZE);
+        assert_eq!(icon.rgba.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
+        let center = ((ICON_SIZE / 2 * ICON_SIZE + ICON_SIZE / 2) * 4) as usize;
+        assert_eq!(&icon.rgba[center..center + 4], &[214, 218, 222, 255]);
+        assert_eq!(&icon.rgba[0..4], &[0, 0, 0, 0]);
+    }
 
     #[test]
     fn theme_preference_switches_palette() {
