@@ -27,7 +27,9 @@ struct AntiAfkApp {
 }
 
 impl AntiAfkApp {
-    fn new() -> Self {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        configure_styles(&cc.egui_ctx);
+        apply_theme(&cc.egui_ctx, true);
         let settings_path = default_settings_path();
         let mut errors = Vec::new();
         let settings = load_settings(&settings_path).unwrap_or_else(|error| {
@@ -43,12 +45,12 @@ impl AntiAfkApp {
                 (None, None)
             }
         };
-        if let Some(error) = &hotkey_error {
-            errors.push(error.clone());
-        }
 
         let (status, status_is_error) = if errors.is_empty() {
-            ("Остановлено".to_owned(), false)
+            match &hotkey_error {
+                Some(error) => (format!("Остановлено. {error}"), false),
+                None => ("Остановлено".to_owned(), false),
+            }
         } else {
             (errors.join("\n"), true)
         };
@@ -83,7 +85,7 @@ impl AntiAfkApp {
         self.status = "Остановлено".to_owned();
         if let Some(error) = &self.hotkey_error {
             self.status
-                .push_str(&format!("\nF8 недоступна: {error}. Окно не свёрнуто."));
+                .push_str(&format!("\n{error} Окно не свёрнуто."));
         }
         self.status_is_error = false;
     }
@@ -378,7 +380,7 @@ impl AntiAfkApp {
 
         if let Some(error) = &self.hotkey_error {
             self.status
-                .push_str(&format!("\nF8 недоступна: {error}. Окно не свёрнуто."));
+                .push_str(&format!("\n{error} Окно не свёрнуто."));
         } else if mode != InputMode::Background {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
@@ -413,329 +415,657 @@ impl eframe::App for AntiAfkApp {
 
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root_ui.ctx().clone();
+        let p = palette(root_ui);
 
-        egui::CentralPanel::default().show_inside(root_ui, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.heading(egui::RichText::new("AntiAFK").size(28.0));
-                            ui.label("Автоматические нажатия клавиш для Windows");
+        egui::Panel::bottom("controls")
+            .frame(
+                egui::Frame::NONE
+                    .fill(p.card)
+                    .inner_margin(egui::Margin::symmetric(16, 10)),
+            )
+            .show_inside(root_ui, |ui| {
+                if self.primary_action(ui, &p) {
+                    self.toggle(&ctx);
+                }
+                ui.add_space(8.0);
+                ui.add_enabled_ui(!self.is_running(), |ui| {
+                    self.secondary_actions(ui, &p);
+                });
+                ui.add_space(6.0);
+                self.footer(ui, &p);
+            });
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(p.bg))
+            .show_inside(root_ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add_space(14.0);
+                        header(ui, &ctx, &p);
+                        ui.add_space(12.0);
+                        self.status_card(ui, &p);
+                        ui.add_space(12.0);
+
+                        ui.add_enabled_ui(!self.is_running(), |ui| {
+                            self.key_card(ui, &p);
+                            ui.add_space(10.0);
+                            self.timing_card(ui, &p);
+                            ui.add_space(10.0);
+                            self.mode_card(ui, &p);
+                            ui.add_space(10.0);
+                            self.window_card(ui, &p);
                         });
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                if ui
-                                    .button("Свернуть")
-                                    .on_hover_text("Свернуть окно, не запуская нажатия")
-                                    .clicked()
-                                {
-                                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                                }
-                                if ui
-                                    .button("Тема")
-                                    .on_hover_text("Переключить светлую и тёмную тему")
-                                    .clicked()
-                                {
-                                    let next = if ui.visuals().dark_mode {
-                                        egui::ThemePreference::Light
-                                    } else {
-                                        egui::ThemePreference::Dark
-                                    };
-                                    ctx.set_theme(next);
-                                }
-                            },
+
+                        ui.add_space(14.0);
+                    });
+            });
+    }
+}
+
+impl AntiAfkApp {
+    fn status_card(&self, ui: &mut egui::Ui, p: &Palette) {
+        let running = self.is_running();
+        let (label, color) = if self.status_is_error {
+            ("ОШИБКА", p.danger)
+        } else if running {
+            ("РАБОТАЕТ", p.accent)
+        } else if self.hotkey_error.is_some() {
+            ("ВНИМАНИЕ", p.warn)
+        } else {
+            ("ОСТАНОВЛЕНО", p.muted)
+        };
+        let dot_color = if running {
+            let time = ui.input(|input| input.time) as f32;
+            color.gamma_multiply(0.55 + 0.45 * (time * 2.4).sin().abs())
+        } else {
+            color
+        };
+
+        card_frame(p, color.gamma_multiply(0.45)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                dot(ui, dot_color);
+                ui.add_space(2.0);
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new(label).size(10.5).strong().color(color));
+                    ui.label(egui::RichText::new(&self.status).size(13.0).color(p.text));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(started) = self.started_at {
+                        ui.label(
+                            egui::RichText::new(format_elapsed(started.elapsed().as_secs()))
+                                .size(23.0)
+                                .monospace()
+                                .color(p.text),
                         );
-                    });
-                    ui.add_space(12.0);
-
-                    ui.add_enabled_ui(!self.is_running(), |ui| {
-                        ui.group(|ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.label(egui::RichText::new("Клавиша и интервал").strong());
-                            ui.add_space(6.0);
-                            egui::Grid::new("key_settings")
-                                .num_columns(2)
-                                .spacing([12.0, 10.0])
-                                .show(ui, |ui| {
-                                    ui.label("Клавиша:");
-                                    ui.add_sized(
-                                        [220.0, 26.0],
-                                        egui::TextEdit::singleline(&mut self.settings.key)
-                                            .hint_text("space, w, e, enter, up, f1"),
-                                    );
-                                    ui.end_row();
-
-                                    ui.label("");
-                                    ui.horizontal_wrapped(|ui| {
-                                        for preset in ["Space", "W", "A", "S", "D", "E", "Q", "R"] {
-                                            if ui.small_button(preset).clicked() {
-                                                self.settings.key = preset.to_lowercase();
-                                            }
-                                        }
-                                    });
-                                    ui.end_row();
-
-                                    ui.label("");
-                                    ui.horizontal_wrapped(|ui| {
-                                        for preset in
-                                            ["Shift", "Ctrl", "Alt", "Tab", "Enter", "1", "2", "3"]
-                                        {
-                                            if ui.small_button(preset).clicked() {
-                                                self.settings.key = preset.to_lowercase();
-                                            }
-                                        }
-                                    });
-                                    ui.end_row();
-
-                                    ui.label("");
-                                    let (preview, preview_color) = key_preview(&self.settings.key);
-                                    ui.label(
-                                        egui::RichText::new(preview)
-                                            .small()
-                                            .color(preview_color),
-                                    );
-                                    ui.end_row();
-
-                                    ui.label("Интервал, секунды:");
-                                    ui.add_sized(
-                                        [220.0, 26.0],
-                                        egui::TextEdit::singleline(&mut self.settings.interval)
-                                            .hint_text("30"),
-                                    );
-                                    ui.end_row();
-
-                                    ui.label("");
-                                    ui.horizontal_wrapped(|ui| {
-                                        for (label, value) in [
-                                            ("10 с", "10"),
-                                            ("30 с", "30"),
-                                            ("60 с", "60"),
-                                            ("5 мин", "300"),
-                                        ] {
-                                            if ui.small_button(label).clicked() {
-                                                self.settings.interval = value.to_owned();
-                                            }
-                                        }
-                                    });
-                                    ui.end_row();
-
-                                    ui.label("Удержание:");
-                                    ui.horizontal(|ui| {
-                                        ui.add(
-                                            egui::DragValue::new(&mut self.settings.hold_ms)
-                                                .range(10..=1000)
-                                                .speed(5.0)
-                                                .suffix(" мс"),
-                                        );
-                                        ui.label(egui::RichText::new("10–1000").small().weak());
-                                    });
-                                    ui.end_row();
-                                });
-                        });
-
-                        ui.add_space(10.0);
-                        ui.group(|ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.label(egui::RichText::new("Режим ввода").strong());
-                            ui.add_space(6.0);
-                            ui.horizontal_wrapped(|ui| {
-                                for mode in InputMode::ALL {
-                                    let selected = self.settings.mode == mode;
-                                    if ui
-                                        .selectable_label(
-                                            selected,
-                                            egui::RichText::new(mode_label(mode)).size(15.0),
-                                        )
-                                        .on_hover_text(mode_hint(mode))
-                                        .clicked()
-                                    {
-                                        self.settings.mode = mode;
-                                    }
-                                }
-                            });                            ui.add_space(4.0);
-                            ui.label(
-                                egui::RichText::new(mode_hint(self.settings.mode))
-                                    .small()
-                                    .color(egui::Color32::GRAY),
-                            );
-                        });
-
-                        ui.add_space(10.0);
-                        ui.group(|ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("Окно игры").strong());
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.button("Обновить").clicked() {
-                                            self.refresh_windows();
-                                        }
-                                        if ui
-                                            .button("Fortnite")
-                                            .on_hover_text("Найти и выбрать окно игры")
-                                            .clicked()
-                                        {
-                                            self.select_fortnite();
-                                        }
-                                    },
-                                );
-                            });
-                            ui.add_space(4.0);
-
-                            let selected_text = self
-                                .target
-                                .as_ref()
-                                .map(window_label)
-                                .unwrap_or_else(|| "Не выбрано".to_owned());
-                            let mut picked = None;
-                            egui::ComboBox::from_id_salt("target_window")
-                                .width(ui.available_width())
-                                .selected_text(selected_text)
-                                .show_ui(ui, |ui| {
-                                    if self.windows.is_empty() {
-                                        ui.label("Нет доступных окон");
-                                    }
-                                    for (index, window) in self.windows.iter().enumerate() {
-                                        let selected = self
-                                            .target
-                                            .as_ref()
-                                            .is_some_and(|target| target.hwnd == window.hwnd);
-                                        if ui
-                                            .selectable_label(selected, window_label(window))
-                                            .clicked()
-                                        {
-                                            picked = Some(index);
-                                        }
-                                    }
-                                });
-                            if let Some(index) = picked {
-                                self.target = self.windows.get(index).cloned();
-                            }
-
-                            let (target_status, target_color) = match &self.target {
-                                Some(target) if window_exists(target.hwnd) => (
-                                    format!("Окно найдено: {}", target.process),
-                                    egui::Color32::LIGHT_GREEN,
-                                ),
-                                Some(target) => (
-                                    format!("Окно закрыто: {}", target.process),
-                                    egui::Color32::LIGHT_RED,
-                                ),
-                                None => ("Окно не выбрано".to_owned(), egui::Color32::GRAY),
-                            };
-                            ui.label(egui::RichText::new(target_status).color(target_color));
-                            if self.settings.mode == InputMode::Active {
-                                ui.label(
-                                    egui::RichText::new(
-                                        "Для режима активного окна выбор не обязателен.",
-                                    )
-                                    .small()
-                                    .weak(),
-                                );
-                            } else {
-                                ui.label(
-                                    egui::RichText::new(
-                                        "Игра выбирается один раз. После перезапуска игры нажмите «Обновить».",
-                                    )
-                                    .small()
-                                    .weak(),
-                                );
-                            }
-                        });
-                    });
-
-                    ui.add_space(14.0);
-                    let button_text = if self.is_running() {
-                        "Остановить"
-                    } else {
-                        "Запустить"
-                    };
-                    let response = ui.add_sized(
-                        [ui.available_width(), 38.0],
-                        egui::Button::new(egui::RichText::new(button_text).size(17.0)),
-                    );
-                    if response.clicked() {
-                        response.surrender_focus();
-                        self.toggle(&ctx);
                     }
-
-                    ui.add_space(8.0);
-                    ui.add_enabled_ui(!self.is_running(), |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            if ui
-                                .button("Проверить")
-                                .on_hover_text(
-                                    "Одно нажатие в выбранное окно. В обычном режиме фокус кратко переходит в игру.",
-                                )
-                                .clicked()
-                            {
-                                self.test_press();
-                            }
-                            if ui
-                                .button("Сбросить настройки")
-                                .on_hover_text("Вернуть клавишу, интервал и режим по умолчанию")
-                                .clicked()
-                            {
-                                self.reset_settings();
-                            }
-                            if ui
-                                .button("Папка настроек")
-                                .on_hover_text("Открыть %APPDATA%\\AntiAFK")
-                                .clicked()
-                            {
-                                self.open_settings_folder();
-                            }
-                        });
-                    });
-
-                    ui.add_space(12.0);
-                    let color = if self.status_is_error {
-                        egui::Color32::LIGHT_RED
-                    } else if self.hotkey_error.is_some() {
-                        egui::Color32::YELLOW
-                    } else if self.is_running() {
-                        egui::Color32::LIGHT_GREEN
-                    } else {
-                        egui::Color32::GRAY
-                    };
-                    ui.group(|ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.label(egui::RichText::new(&self.status).color(color));
-                        if let Some(worker) = &self.worker {
-                            ui.label(
-                                egui::RichText::new(format!("Нажатий: {}", worker.press_count()))
-                                    .strong(),
-                            );
-                        }
-                        if let Some(started) = self.started_at {
-                            ui.label(format!(
-                                "В работе: {}",
-                                format_elapsed(started.elapsed().as_secs())
-                            ));
-                        }
-                    });
-
-                    ui.add_space(10.0);
-                    if self.hotkey_error.is_some() {
-                        ui.label("F8 недоступна — используйте кнопку.");
-                        ui.label("Окно не сворачивается, чтобы остановка оставалась доступной.");
-                    } else {
-                        ui.label("F8 — запуск/остановка из любого окна.");
-                        ui.label(footer_hint(self.settings.mode));
-                    }
-                    ui.add_space(6.0);
+                });
+            });
+            if running && let Some(worker) = &self.worker {
+                ui.add_space(5.0);
+                ui.horizontal_wrapped(|ui| {
                     ui.label(
-                        egui::RichText::new(format!("Версия {}", env!("CARGO_PKG_VERSION")))
-                            .small()
-                            .weak(),
+                        egui::RichText::new(format!("{} нажатий", worker.press_count()))
+                            .size(11.5)
+                            .strong()
+                            .color(p.accent),
+                    );
+                    ui.label(egui::RichText::new("·").size(11.5).color(p.muted));
+                    ui.label(
+                        egui::RichText::new(mode_label(self.settings.mode))
+                            .size(11.5)
+                            .color(p.muted),
                     );
                 });
+            }
         });
     }
+
+    fn key_card(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        card(ui, p, |ui| {
+            ui.horizontal(|ui| {
+                section_title(ui, p, "КЛАВИША");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (preview, hint) = key_preview(&self.settings.key);
+                    let color = match hint {
+                        KeyHint::Ok => p.accent,
+                        KeyHint::Reserved => p.warn,
+                        KeyHint::Invalid => p.danger,
+                    };
+                    ui.label(egui::RichText::new(preview).size(11.0).color(color));
+                });
+            });
+            ui.add_space(6.0);
+            ui.add_sized(
+                [ui.available_width(), 32.0],
+                egui::TextEdit::singleline(&mut self.settings.key)
+                    .hint_text("space, w, e, enter, up, f1")
+                    .margin(egui::Margin::symmetric(10, 6)),
+            );
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                for preset in ["Space", "W", "A", "S", "D", "E", "Q", "R"] {
+                    if chip(ui, preset, key_selected(&self.settings.key, preset), p) {
+                        self.settings.key = preset.to_lowercase();
+                    }
+                }
+            });
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                for preset in ["Shift", "Ctrl", "Alt", "Tab", "Enter", "1", "2", "3"] {
+                    if chip(ui, preset, key_selected(&self.settings.key, preset), p) {
+                        self.settings.key = preset.to_lowercase();
+                    }
+                }
+            });
+        });
+    }
+
+    fn timing_card(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        card(ui, p, |ui| {
+            section_title(ui, p, "ТЕМП");
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        egui::RichText::new("Интервал, сек")
+                            .size(11.0)
+                            .color(p.muted),
+                    );
+                    ui.add_sized(
+                        [104.0, 32.0],
+                        egui::TextEdit::singleline(&mut self.settings.interval)
+                            .hint_text("30")
+                            .margin(egui::Margin::symmetric(10, 6)),
+                    );
+                });
+                ui.add_space(12.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        egui::RichText::new("Удержание, мс")
+                            .size(11.0)
+                            .color(p.muted),
+                    );
+                    ui.add_sized(
+                        [104.0, 32.0],
+                        egui::DragValue::new(&mut self.settings.hold_ms)
+                            .range(10..=1000)
+                            .speed(5.0),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new("10–1000 мс").size(10.5).color(p.muted));
+                });
+            });
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                for (label, value) in [
+                    ("10 с", "10"),
+                    ("30 с", "30"),
+                    ("60 с", "60"),
+                    ("5 мин", "300"),
+                ] {
+                    let selected = self.settings.interval.trim() == value;
+                    if chip(ui, label, selected, p) {
+                        self.settings.interval = value.to_owned();
+                    }
+                }
+            });
+        });
+    }
+
+    fn mode_card(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        card(ui, p, |ui| {
+            section_title(ui, p, "РЕЖИМ");
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+                for (mode, label) in [
+                    (InputMode::Active, "Обычный"),
+                    (InputMode::Background, "Фон"),
+                ] {
+                    let selected = self.settings.mode == mode;
+                    let button = egui::Button::new(
+                        egui::RichText::new(label)
+                            .size(14.0)
+                            .strong()
+                            .color(if selected { p.accent_text } else { p.text }),
+                    )
+                    .fill(if selected { p.accent } else { p.field })
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        if selected { p.accent } else { p.line },
+                    ))
+                    .corner_radius(egui::CornerRadius::same(9))
+                    .min_size(egui::vec2(width, 34.0));
+                    if ui.add(button).on_hover_text(mode_hint(mode)).clicked() {
+                        self.settings.mode = mode;
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new(mode_hint(self.settings.mode))
+                    .size(11.5)
+                    .color(p.muted),
+            );
+        });
+    }
+
+    fn window_card(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        card(ui, p, |ui| {
+            ui.horizontal(|ui| {
+                section_title(ui, p, "ОКНО ИГРЫ");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Обновить").clicked() {
+                        self.refresh_windows();
+                    }
+                    if ui
+                        .small_button("Fortnite")
+                        .on_hover_text("Найти и выбрать окно игры")
+                        .clicked()
+                    {
+                        self.select_fortnite();
+                    }
+                });
+            });
+            ui.add_space(6.0);
+
+            let selected_text = self
+                .target
+                .as_ref()
+                .map(window_label)
+                .unwrap_or_else(|| "Не выбрано".to_owned());
+            let mut picked = None;
+            egui::ComboBox::from_id_salt("target_window")
+                .width(ui.available_width())
+                .selected_text(egui::RichText::new(selected_text).size(13.0))
+                .show_ui(ui, |ui| {
+                    if self.windows.is_empty() {
+                        ui.label("Нет доступных окон");
+                    }
+                    for (index, window) in self.windows.iter().enumerate() {
+                        let selected = self
+                            .target
+                            .as_ref()
+                            .is_some_and(|target| target.hwnd == window.hwnd);
+                        if ui
+                            .selectable_label(selected, window_label(window))
+                            .clicked()
+                        {
+                            picked = Some(index);
+                        }
+                    }
+                });
+            if let Some(index) = picked {
+                self.target = self.windows.get(index).cloned();
+            }
+
+            ui.add_space(6.0);
+            let (target_status, target_color) = match &self.target {
+                Some(target) if window_exists(target.hwnd) => {
+                    (format!("Окно найдено: {}", target.process), p.accent)
+                }
+                Some(target) => (format!("Окно закрыто: {}", target.process), p.danger),
+                None => ("Окно не выбрано".to_owned(), p.muted),
+            };
+            ui.horizontal(|ui| {
+                dot(ui, target_color);
+                ui.label(
+                    egui::RichText::new(target_status)
+                        .size(12.0)
+                        .color(target_color),
+                );
+            });
+            let hint = if self.settings.mode == InputMode::Active {
+                "Нужно только для кнопки «Проверить»."
+            } else {
+                "Игра выбирается один раз. После перезапуска нажмите «Обновить»."
+            };
+            ui.label(egui::RichText::new(hint).size(10.5).color(p.muted));
+        });
+    }
+
+    fn primary_action(&self, ui: &mut egui::Ui, p: &Palette) -> bool {
+        let running = self.is_running();
+        let (text, fill, text_color) = if running {
+            (
+                "Остановить",
+                egui::Color32::from_rgb(176, 45, 45),
+                egui::Color32::WHITE,
+            )
+        } else {
+            ("Запустить", p.accent, p.accent_text)
+        };
+        let response = ui.add_sized(
+            [ui.available_width(), 46.0],
+            egui::Button::new(
+                egui::RichText::new(text)
+                    .size(16.5)
+                    .strong()
+                    .color(text_color),
+            )
+            .fill(fill)
+            .corner_radius(egui::CornerRadius::same(12)),
+        );
+        if response.clicked() {
+            response.surrender_focus();
+        }
+        response.clicked()
+    }
+
+    fn secondary_actions(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        ui.horizontal_wrapped(|ui| {
+            let verify = egui::Button::new(
+                egui::RichText::new("Проверить")
+                    .size(13.0)
+                    .color(p.accent),
+            )
+            .fill(p.accent_faint)
+            .stroke(egui::Stroke::new(1.0_f32, p.accent.gamma_multiply(0.55)))
+            .corner_radius(egui::CornerRadius::same(9));
+            if ui
+                .add(verify)
+                .on_hover_text(
+                    "Одно нажатие в выбранное окно. В обычном режиме фокус кратко переходит в игру.",
+                )
+                .clicked()
+            {
+                self.test_press();
+            }
+            if ui
+                .button("Сбросить настройки")
+                .on_hover_text("Вернуть клавишу, интервал и режим по умолчанию")
+                .clicked()
+            {
+                self.reset_settings();
+            }
+            if ui
+                .button("Папка настроек")
+                .on_hover_text("Открыть %APPDATA%\\AntiAFK")
+                .clicked()
+            {
+                self.open_settings_folder();
+            }
+        });
+    }
+
+    fn footer(&self, ui: &mut egui::Ui, p: &Palette) {
+        ui.horizontal(|ui| {
+            egui::Frame::NONE
+                .fill(p.field)
+                .stroke(egui::Stroke::new(1.0_f32, p.line))
+                .corner_radius(egui::CornerRadius::same(5))
+                .inner_margin(egui::Margin::symmetric(6, 2))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new("F8")
+                            .monospace()
+                            .size(11.0)
+                            .color(p.text),
+                    );
+                });
+            let hint = if self.hotkey_error.is_some() {
+                "недоступна — остановка кнопкой"
+            } else {
+                "старт / стоп из любого окна"
+            };
+            ui.label(egui::RichText::new(hint).size(11.0).color(p.muted));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                        .size(10.5)
+                        .color(p.muted),
+                );
+            });
+        });
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Palette {
+    bg: egui::Color32,
+    card: egui::Color32,
+    field: egui::Color32,
+    hover: egui::Color32,
+    line: egui::Color32,
+    text: egui::Color32,
+    muted: egui::Color32,
+    accent: egui::Color32,
+    accent_text: egui::Color32,
+    accent_faint: egui::Color32,
+    danger: egui::Color32,
+    warn: egui::Color32,
+}
+
+const DARK: Palette = Palette {
+    bg: egui::Color32::from_rgb(10, 12, 10),
+    card: egui::Color32::from_rgb(18, 21, 18),
+    field: egui::Color32::from_rgb(24, 28, 24),
+    hover: egui::Color32::from_rgb(32, 37, 32),
+    line: egui::Color32::from_rgb(40, 46, 40),
+    text: egui::Color32::from_rgb(233, 239, 231),
+    muted: egui::Color32::from_rgb(143, 153, 141),
+    accent: egui::Color32::from_rgb(166, 255, 89),
+    accent_text: egui::Color32::from_rgb(12, 24, 4),
+    accent_faint: egui::Color32::from_rgb(27, 38, 20),
+    danger: egui::Color32::from_rgb(255, 107, 107),
+    warn: egui::Color32::from_rgb(255, 196, 87),
+};
+
+const LIGHT: Palette = Palette {
+    bg: egui::Color32::from_rgb(245, 247, 242),
+    card: egui::Color32::from_rgb(255, 255, 255),
+    field: egui::Color32::from_rgb(239, 242, 236),
+    hover: egui::Color32::from_rgb(232, 237, 228),
+    line: egui::Color32::from_rgb(213, 220, 208),
+    text: egui::Color32::from_rgb(24, 31, 21),
+    muted: egui::Color32::from_rgb(101, 112, 97),
+    accent: egui::Color32::from_rgb(63, 125, 0),
+    accent_text: egui::Color32::WHITE,
+    accent_faint: egui::Color32::from_rgb(232, 245, 217),
+    danger: egui::Color32::from_rgb(190, 40, 40),
+    warn: egui::Color32::from_rgb(158, 105, 0),
+};
+
+fn palette(ui: &egui::Ui) -> Palette {
+    if ui.visuals().dark_mode { DARK } else { LIGHT }
+}
+
+fn style_for(dark: bool) -> egui::Style {
+    let p = if dark { DARK } else { LIGHT };
+    let mut visuals = if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    visuals.dark_mode = dark;
+    visuals.panel_fill = p.bg;
+    visuals.window_fill = p.bg;
+    visuals.extreme_bg_color = p.field;
+    visuals.faint_bg_color = p.field;
+    visuals.text_edit_bg_color = Some(p.field);
+    visuals.override_text_color = Some(p.text);
+    visuals.selection.bg_fill = p.accent.gamma_multiply(if dark { 0.35 } else { 0.22 });
+    visuals.selection.stroke = egui::Stroke::new(1.0_f32, p.accent);
+    visuals.hyperlink_color = p.accent;
+    visuals.warn_fg_color = p.warn;
+    visuals.error_fg_color = p.danger;
+
+    let radius = egui::CornerRadius::same(10);
+    for widget in [
+        &mut visuals.widgets.noninteractive,
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        widget.corner_radius = radius;
+        widget.expansion = 0.0;
+    }
+    visuals.widgets.noninteractive.bg_fill = p.card;
+    visuals.widgets.noninteractive.weak_bg_fill = p.card;
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, p.line);
+    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, p.muted);
+
+    visuals.widgets.inactive.bg_fill = p.field;
+    visuals.widgets.inactive.weak_bg_fill = p.field;
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, p.line);
+    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, p.text);
+
+    visuals.widgets.hovered.bg_fill = p.hover;
+    visuals.widgets.hovered.weak_bg_fill = p.hover;
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, p.accent);
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, p.text);
+
+    visuals.widgets.active.bg_fill = p.accent;
+    visuals.widgets.active.weak_bg_fill = p.accent;
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, p.accent);
+    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, p.accent_text);
+
+    visuals.widgets.open = visuals.widgets.hovered;
+    visuals.window_corner_radius = egui::CornerRadius::same(14);
+    visuals.menu_corner_radius = egui::CornerRadius::same(12);
+    visuals.window_shadow = egui::epaint::Shadow {
+        offset: [0, 10],
+        blur: 30,
+        spread: 0,
+        color: egui::Color32::from_black_alpha(if dark { 120 } else { 40 }),
+    };
+    visuals.popup_shadow = visuals.window_shadow;
+
+    let mut style = egui::Style {
+        visuals,
+        ..Default::default()
+    };
+    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    style.spacing.button_padding = egui::vec2(12.0, 7.0);
+    style.spacing.interact_size.y = 32.0;
+    style.animation_time = 0.14;
+    style
+        .text_styles
+        .insert(egui::TextStyle::Heading, egui::FontId::proportional(26.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Small, egui::FontId::proportional(11.5));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Monospace, egui::FontId::monospace(13.0));
+    style
+}
+
+fn configure_styles(ctx: &egui::Context) {
+    ctx.set_style_of(egui::Theme::Dark, style_for(true));
+    ctx.set_style_of(egui::Theme::Light, style_for(false));
+}
+
+fn apply_theme(ctx: &egui::Context, dark: bool) {
+    ctx.set_theme(if dark {
+        egui::ThemePreference::Dark
+    } else {
+        egui::ThemePreference::Light
+    });
+    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(if dark {
+        egui::SystemTheme::Dark
+    } else {
+        egui::SystemTheme::Light
+    }));
+}
+
+fn card_frame(p: &Palette, border: egui::Color32) -> egui::Frame {
+    egui::Frame::NONE
+        .fill(p.card)
+        .stroke(egui::Stroke::new(1.0_f32, border))
+        .corner_radius(egui::CornerRadius::same(14))
+        .inner_margin(egui::Margin::symmetric(16, 13))
+}
+
+fn card(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui)) {
+    card_frame(p, p.line).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui);
+    });
+}
+
+fn header(ui: &mut egui::Ui, ctx: &egui::Context, p: &Palette) {
+    let mut toggle_theme = false;
+    ui.horizontal(|ui| {
+        let (bar, _) = ui.allocate_exact_size(egui::vec2(4.0, 34.0), egui::Sense::hover());
+        ui.painter()
+            .rect_filled(bar, egui::CornerRadius::same(2), p.accent);
+        ui.add_space(4.0);
+        ui.vertical(|ui| {
+            ui.label(
+                egui::RichText::new("AntiAFK")
+                    .size(27.0)
+                    .strong()
+                    .color(p.text),
+            );
+            ui.label(
+                egui::RichText::new("автонажатия · windows")
+                    .size(11.5)
+                    .color(p.muted),
+            );
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .button("Свернуть")
+                .on_hover_text("Свернуть окно, не запуская нажатия")
+                .clicked()
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+            if ui
+                .button("Тема")
+                .on_hover_text("Переключить светлую и тёмную тему")
+                .clicked()
+            {
+                toggle_theme = true;
+            }
+        });
+    });
+    if toggle_theme {
+        apply_theme(ctx, !ui.visuals().dark_mode);
+    }
+}
+
+fn section_title(ui: &mut egui::Ui, p: &Palette, text: &str) {
+    ui.label(egui::RichText::new(text).size(10.5).strong().color(p.muted));
+}
+
+fn dot(ui: &mut egui::Ui, color: egui::Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 4.0, color);
+}
+
+fn chip(ui: &mut egui::Ui, label: &str, selected: bool, p: &Palette) -> bool {
+    ui.add(
+        egui::Button::new(egui::RichText::new(label).size(12.0).color(if selected {
+            p.accent_text
+        } else {
+            p.text
+        }))
+        .fill(if selected { p.accent } else { p.field })
+        .stroke(egui::Stroke::new(
+            1.0_f32,
+            if selected { p.accent } else { p.line },
+        ))
+        .corner_radius(egui::CornerRadius::same(8))
+        .min_size(egui::vec2(0.0, 26.0))
+        .small(),
+    )
+    .clicked()
+}
+
+fn key_selected(current: &str, preset: &str) -> bool {
+    current.trim().eq_ignore_ascii_case(preset)
 }
 
 impl Drop for AntiAfkApp {
@@ -764,24 +1094,17 @@ fn mode_hint(mode: InputMode) -> &'static str {
     }
 }
 
-fn footer_hint(mode: InputMode) -> &'static str {
-    match mode {
-        InputMode::Active => "При запуске окно приложения сворачивается.",
-        InputMode::Background => "Окно игры не активируется; окно приложения остаётся открытым.",
-    }
+enum KeyHint {
+    Ok,
+    Reserved,
+    Invalid,
 }
 
-fn key_preview(input: &str) -> (String, egui::Color32) {
+fn key_preview(input: &str) -> (String, KeyHint) {
     match parse_key(input) {
-        Ok(choice) if choice.key == Key::F8 => (
-            "F8 зарезервирована для старта и остановки".to_owned(),
-            egui::Color32::YELLOW,
-        ),
-        Ok(choice) => (
-            format!("Клавиша: {}", choice.name),
-            egui::Color32::LIGHT_GREEN,
-        ),
-        Err(_) => ("Неизвестная клавиша".to_owned(), egui::Color32::LIGHT_RED),
+        Ok(choice) if choice.key == Key::F8 => ("F8 зарезервирована".to_owned(), KeyHint::Reserved),
+        Ok(choice) => (format!("Клавиша: {}", choice.name), KeyHint::Ok),
+        Err(_) => ("Неизвестная клавиша".to_owned(), KeyHint::Invalid),
     }
 }
 
@@ -831,7 +1154,7 @@ fn register_f8() -> Result<(GlobalHotKeyManager, u32), String> {
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([620.0, 780.0])
+            .with_inner_size([640.0, 860.0])
             .with_min_inner_size([560.0, 560.0]),
         centered: true,
         ..Default::default()
@@ -840,6 +1163,25 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "AntiAFK",
         options,
-        Box::new(|_| Ok(Box::new(AntiAfkApp::new()))),
+        Box::new(|cc| Ok(Box::new(AntiAfkApp::new(cc)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_preference_switches_palette() {
+        let ctx = egui::Context::default();
+        configure_styles(&ctx);
+
+        apply_theme(&ctx, false);
+        assert!(!ctx.global_style().visuals.dark_mode);
+        assert_eq!(ctx.global_style().visuals.panel_fill, LIGHT.bg);
+
+        apply_theme(&ctx, true);
+        assert!(ctx.global_style().visuals.dark_mode);
+        assert_eq!(ctx.global_style().visuals.panel_fill, DARK.bg);
+    }
 }
