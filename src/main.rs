@@ -163,6 +163,105 @@ impl AntiAfkApp {
         }
     }
 
+    fn test_press(&mut self) {
+        if self.is_running() {
+            self.set_error("Сначала остановите автонажатие.");
+            return;
+        }
+
+        let choice = match parse_key(&self.settings.key) {
+            Ok(choice) => choice,
+            Err(error) => {
+                self.set_error(error);
+                return;
+            }
+        };
+        if choice.key == Key::F8 {
+            self.set_error("F8 зарезервирована для запуска и остановки. Выберите другую клавишу.");
+            return;
+        }
+        let hold = match parse_hold_ms(self.settings.hold_ms) {
+            Ok(hold) => hold,
+            Err(error) => {
+                self.set_error(error);
+                return;
+            }
+        };
+        let target = match self.resolve_target() {
+            Some(target) => target,
+            None => {
+                self.set_error("Для проверки выберите окно игры и нажмите «Обновить».");
+                return;
+            }
+        };
+
+        let mode = self.settings.mode;
+        let result = if mode == InputMode::Background {
+            match choice.virtual_key() {
+                Some(virtual_key) => post_key(target.hwnd, virtual_key, hold),
+                None => Err("Эта клавиша не поддерживается в фоновом режиме.".to_owned()),
+            }
+        } else {
+            match Enigo::new(&EnigoSettings::default()) {
+                Ok(mut enigo) => press_with_focus(target.hwnd, &mut enigo, choice.key, hold),
+                Err(error) => Err(format!("Не удалось подключить ввод: {error}")),
+            }
+        };
+
+        match result {
+            Ok(()) if mode == InputMode::Background => {
+                self.status = format!(
+                    "Проверка: клавиша отправлена в {}. Если игра не реагирует, режим фона не подходит.",
+                    target.process
+                );
+                self.status_is_error = false;
+            }
+            Ok(()) => {
+                self.status = format!("Проверка: клавиша нажата в {}.", target.process);
+                self.status_is_error = false;
+            }
+            Err(error) => self.set_error(format!("Проверка не удалась: {error}")),
+        }
+    }
+
+    fn reset_settings(&mut self) {
+        if self.is_running() {
+            self.set_error("Сначала остановите автонажатие.");
+            return;
+        }
+
+        self.settings = AppSettings::default();
+        if let Err(error) = save_settings(&self.settings_path, &self.settings) {
+            self.set_error(error);
+            return;
+        }
+        self.refresh_windows();
+        self.status = "Настройки сброшены.".to_owned();
+        self.status_is_error = false;
+    }
+
+    fn open_settings_folder(&mut self) {
+        let folder = self
+            .settings_path
+            .parent()
+            .map(|parent| parent.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."));
+        if let Err(error) = std::fs::create_dir_all(&folder) {
+            self.set_error(format!(
+                "Не удалось создать папку настроек {}: {error}",
+                folder.display()
+            ));
+            return;
+        }
+        match std::process::Command::new("explorer").arg(&folder).spawn() {
+            Ok(_) => {
+                self.status = format!("Открыта папка {}", folder.display());
+                self.status_is_error = false;
+            }
+            Err(error) => self.set_error(format!("Не удалось открыть папку настроек: {error}")),
+        }
+    }
+
     fn start(&mut self, ctx: &egui::Context) {
         let choice = match parse_key(&self.settings.key) {
             Ok(choice) => choice,
@@ -304,183 +403,277 @@ impl eframe::App for AntiAfkApp {
         let ctx = root_ui.ctx().clone();
 
         egui::CentralPanel::default().show_inside(root_ui, |ui| {
-            ui.add_space(8.0);
-            ui.heading(egui::RichText::new("AntiAFK").size(28.0));
-            ui.label("Автоматические нажатия клавиш для Windows");
-            ui.add_space(14.0);
-
-            ui.add_enabled_ui(!self.is_running(), |ui| {
-                egui::Grid::new("main_grid")
-                    .num_columns(2)
-                    .spacing([14.0, 10.0])
-                    .show(ui, |ui| {
-                        ui.label("Клавиша:");
-                        ui.add_sized(
-                            [240.0, 26.0],
-                            egui::TextEdit::singleline(&mut self.settings.key)
-                                .hint_text("space, w, e, enter, up, f1"),
-                        );
-                        ui.end_row();
-
-                        ui.label("Интервал, секунды:");
-                        ui.add_sized(
-                            [240.0, 26.0],
-                            egui::TextEdit::singleline(&mut self.settings.interval).hint_text("30"),
-                        );
-                        ui.end_row();
-
-                        ui.label("Удержание:");
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::DragValue::new(&mut self.settings.hold_ms)
-                                    .range(10..=1000)
-                                    .speed(5.0)
-                                    .suffix(" мс"),
-                            );
-                            ui.label(egui::RichText::new("10–1000").small().weak());
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.heading(egui::RichText::new("AntiAFK").size(28.0));
+                            ui.label("Автоматические нажатия клавиш для Windows");
                         });
-                        ui.end_row();
-
-                        ui.label("Режим:");
-                        egui::ComboBox::from_id_salt("input_mode")
-                            .width(240.0)
-                            .selected_text(mode_label(self.settings.mode))
-                            .show_ui(ui, |ui| {
-                                for mode in InputMode::ALL {
-                                    ui.selectable_value(
-                                        &mut self.settings.mode,
-                                        mode,
-                                        mode_label(mode),
-                                    );
-                                }
-                            });
-                        ui.end_row();
-                    });
-
-                ui.add_space(8.0);
-                ui.label(
-                    egui::RichText::new(mode_hint(self.settings.mode))
-                        .small()
-                        .color(egui::Color32::GRAY),
-                );
-
-                ui.add_space(12.0);
-                ui.separator();
-                ui.add_space(8.0);
-
-                ui.label(egui::RichText::new("Окно игры").strong());
-                ui.add_space(4.0);
-
-                let mut refresh_requested = false;
-                ui.horizontal(|ui| {
-                    let selected_text = self
-                        .target
-                        .as_ref()
-                        .map(window_label)
-                        .unwrap_or_else(|| "Не выбрано".to_owned());
-                    let mut picked = None;
-
-                    egui::ComboBox::from_id_salt("target_window")
-                        .width(360.0)
-                        .selected_text(selected_text)
-                        .show_ui(ui, |ui| {
-                            if self.windows.is_empty() {
-                                ui.label("Нет доступных окон");
-                            }
-                            for (index, window) in self.windows.iter().enumerate() {
-                                let selected = self
-                                    .target
-                                    .as_ref()
-                                    .is_some_and(|target| target.hwnd == window.hwnd);
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
                                 if ui
-                                    .selectable_label(selected, window_label(window))
+                                    .button("Свернуть")
+                                    .on_hover_text("Свернуть окно, не запуская нажатия")
                                     .clicked()
                                 {
-                                    picked = Some(index);
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                                 }
-                            }
+                            },
+                        );
+                    });
+                    ui.add_space(12.0);
+
+                    ui.add_enabled_ui(!self.is_running(), |ui| {
+                        ui.group(|ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(egui::RichText::new("Клавиша и интервал").strong());
+                            ui.add_space(6.0);
+                            egui::Grid::new("key_settings")
+                                .num_columns(2)
+                                .spacing([12.0, 10.0])
+                                .show(ui, |ui| {
+                                    ui.label("Клавиша:");
+                                    ui.add_sized(
+                                        [220.0, 26.0],
+                                        egui::TextEdit::singleline(&mut self.settings.key)
+                                            .hint_text("space, w, e, enter, up, f1"),
+                                    );
+                                    ui.end_row();
+
+                                    ui.label("");
+                                    ui.horizontal_wrapped(|ui| {
+                                        for preset in ["Space", "W", "E", "Shift", "Ctrl", "1"] {
+                                            if ui.small_button(preset).clicked() {
+                                                self.settings.key = preset.to_lowercase();
+                                            }
+                                        }
+                                    });
+                                    ui.end_row();
+
+                                    ui.label("Интервал, секунды:");
+                                    ui.add_sized(
+                                        [220.0, 26.0],
+                                        egui::TextEdit::singleline(&mut self.settings.interval)
+                                            .hint_text("30"),
+                                    );
+                                    ui.end_row();
+
+                                    ui.label("");
+                                    ui.horizontal_wrapped(|ui| {
+                                        for (label, value) in [
+                                            ("10 с", "10"),
+                                            ("30 с", "30"),
+                                            ("60 с", "60"),
+                                            ("5 мин", "300"),
+                                        ] {
+                                            if ui.small_button(label).clicked() {
+                                                self.settings.interval = value.to_owned();
+                                            }
+                                        }
+                                    });
+                                    ui.end_row();
+
+                                    ui.label("Удержание:");
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::DragValue::new(&mut self.settings.hold_ms)
+                                                .range(10..=1000)
+                                                .speed(5.0)
+                                                .suffix(" мс"),
+                                        );
+                                        ui.label(egui::RichText::new("10–1000").small().weak());
+                                    });
+                                    ui.end_row();
+                                });
                         });
 
-                    if let Some(index) = picked {
-                        self.target = self.windows.get(index).cloned();
-                    }
-                    if ui.button("Обновить").clicked() {
-                        refresh_requested = true;
-                    }
-                });
+                        ui.add_space(10.0);
+                        ui.group(|ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(egui::RichText::new("Режим ввода").strong());
+                            ui.add_space(6.0);
+                            egui::ComboBox::from_id_salt("input_mode")
+                                .width(280.0)
+                                .selected_text(mode_label(self.settings.mode))
+                                .show_ui(ui, |ui| {
+                                    for mode in InputMode::ALL {
+                                        ui.selectable_value(
+                                            &mut self.settings.mode,
+                                            mode,
+                                            mode_label(mode),
+                                        );
+                                    }
+                                });
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(mode_hint(self.settings.mode))
+                                    .small()
+                                    .color(egui::Color32::GRAY),
+                            );
+                        });
 
-                if refresh_requested {
-                    self.refresh_windows();
-                }
+                        ui.add_space(10.0);
+                        ui.group(|ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("Окно игры").strong());
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.button("Обновить").clicked() {
+                                            self.refresh_windows();
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(4.0);
 
-                let (target_status, target_color) = match &self.target {
-                    Some(target) if window_exists(target.hwnd) => (
-                        format!("Окно найдено: {}", target.process),
-                        egui::Color32::LIGHT_GREEN,
-                    ),
-                    Some(target) => (
-                        format!("Окно закрыто: {}", target.process),
-                        egui::Color32::LIGHT_RED,
-                    ),
-                    None => ("Окно не выбрано".to_owned(), egui::Color32::GRAY),
-                };
-                ui.label(egui::RichText::new(target_status).color(target_color));
-                if self.settings.mode == InputMode::Active {
+                            let selected_text = self
+                                .target
+                                .as_ref()
+                                .map(window_label)
+                                .unwrap_or_else(|| "Не выбрано".to_owned());
+                            let mut picked = None;
+                            egui::ComboBox::from_id_salt("target_window")
+                                .width(ui.available_width())
+                                .selected_text(selected_text)
+                                .show_ui(ui, |ui| {
+                                    if self.windows.is_empty() {
+                                        ui.label("Нет доступных окон");
+                                    }
+                                    for (index, window) in self.windows.iter().enumerate() {
+                                        let selected = self
+                                            .target
+                                            .as_ref()
+                                            .is_some_and(|target| target.hwnd == window.hwnd);
+                                        if ui
+                                            .selectable_label(selected, window_label(window))
+                                            .clicked()
+                                        {
+                                            picked = Some(index);
+                                        }
+                                    }
+                                });
+                            if let Some(index) = picked {
+                                self.target = self.windows.get(index).cloned();
+                            }
+
+                            let (target_status, target_color) = match &self.target {
+                                Some(target) if window_exists(target.hwnd) => (
+                                    format!("Окно найдено: {}", target.process),
+                                    egui::Color32::LIGHT_GREEN,
+                                ),
+                                Some(target) => (
+                                    format!("Окно закрыто: {}", target.process),
+                                    egui::Color32::LIGHT_RED,
+                                ),
+                                None => ("Окно не выбрано".to_owned(), egui::Color32::GRAY),
+                            };
+                            ui.label(egui::RichText::new(target_status).color(target_color));
+                            if self.settings.mode == InputMode::Active {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Для режима активного окна выбор не обязателен.",
+                                    )
+                                    .small()
+                                    .weak(),
+                                );
+                            } else {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Игра выбирается один раз. После перезапуска игры нажмите «Обновить».",
+                                    )
+                                    .small()
+                                    .weak(),
+                                );
+                            }
+                        });
+                    });
+
+                    ui.add_space(14.0);
+                    let button_text = if self.is_running() {
+                        "Остановить"
+                    } else {
+                        "Запустить"
+                    };
+                    let response = ui.add_sized(
+                        [ui.available_width(), 38.0],
+                        egui::Button::new(egui::RichText::new(button_text).size(17.0)),
+                    );
+                    if response.clicked() {
+                        response.surrender_focus();
+                        self.toggle(&ctx);
+                    }
+
+                    ui.add_space(8.0);
+                    ui.add_enabled_ui(!self.is_running(), |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .button("Проверить")
+                                .on_hover_text(
+                                    "Одно нажатие в выбранное окно. Фокус кратко переходит в игру.",
+                                )
+                                .clicked()
+                            {
+                                self.test_press();
+                            }
+                            if ui
+                                .button("Сбросить настройки")
+                                .on_hover_text("Вернуть клавишу, интервал и режим по умолчанию")
+                                .clicked()
+                            {
+                                self.reset_settings();
+                            }
+                            if ui
+                                .button("Папка настроек")
+                                .on_hover_text("Открыть %APPDATA%\\AntiAFK")
+                                .clicked()
+                            {
+                                self.open_settings_folder();
+                            }
+                        });
+                    });
+
+                    ui.add_space(12.0);
+                    let color = if self.status_is_error {
+                        egui::Color32::LIGHT_RED
+                    } else if self.hotkey_error.is_some() {
+                        egui::Color32::YELLOW
+                    } else if self.is_running() {
+                        egui::Color32::LIGHT_GREEN
+                    } else {
+                        egui::Color32::GRAY
+                    };
+                    ui.group(|ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label(egui::RichText::new(&self.status).color(color));
+                        if let Some(worker) = &self.worker {
+                            ui.label(
+                                egui::RichText::new(format!("Нажатий: {}", worker.press_count()))
+                                    .strong(),
+                            );
+                        }
+                    });
+
+                    ui.add_space(10.0);
+                    if self.hotkey_error.is_some() {
+                        ui.label("F8 недоступна — используйте кнопку.");
+                        ui.label("Окно не сворачивается, чтобы остановка оставалась доступной.");
+                    } else {
+                        ui.label("F8 — запуск/остановка из любого окна.");
+                        ui.label(footer_hint(self.settings.mode));
+                    }
+                    ui.add_space(6.0);
                     ui.label(
-                        egui::RichText::new("Для режима активного окна выбор не обязателен.")
+                        egui::RichText::new(format!("Версия {}", env!("CARGO_PKG_VERSION")))
                             .small()
                             .weak(),
                     );
-                } else {
-                    ui.label(
-                        egui::RichText::new(
-                            "Игра выбирается один раз. После перезапуска игры нажмите «Обновить».",
-                        )
-                        .small()
-                        .weak(),
-                    );
-                }
-            });
-
-            ui.add_space(16.0);
-            let button_text = if self.is_running() {
-                "Остановить"
-            } else {
-                "Запустить"
-            };
-            let response = ui.add_sized(
-                [ui.available_width(), 38.0],
-                egui::Button::new(egui::RichText::new(button_text).size(17.0)),
-            );
-            if response.clicked() {
-                response.surrender_focus();
-                self.toggle(&ctx);
-            }
-
-            ui.add_space(12.0);
-            let color = if self.status_is_error {
-                egui::Color32::LIGHT_RED
-            } else if self.hotkey_error.is_some() {
-                egui::Color32::YELLOW
-            } else if self.is_running() {
-                egui::Color32::LIGHT_GREEN
-            } else {
-                egui::Color32::GRAY
-            };
-            ui.label(egui::RichText::new(&self.status).color(color));
-            if let Some(worker) = &self.worker {
-                ui.label(format!("Нажатий: {}", worker.press_count()));
-            }
-
-            ui.add_space(10.0);
-            ui.separator();
-            if self.hotkey_error.is_some() {
-                ui.label("F8 недоступна — используйте кнопку.");
-                ui.label("Окно не сворачивается, чтобы остановка оставалась доступной.");
-            } else {
-                ui.label("F8 — запуск/остановка из любого окна.");
-                ui.label(footer_hint(self.settings.mode));
-            }
+                });
         });
     }
 }
@@ -539,17 +732,25 @@ fn register_f8() -> Result<(GlobalHotKeyManager, u32), String> {
     let manager =
         GlobalHotKeyManager::new().map_err(|error| format!("Не удалось включить F8: {error}"))?;
     let hotkey = HotKey::new(None, Code::F8);
-    manager
-        .register(hotkey)
-        .map_err(|error| format!("F8 уже занята другим приложением: {error}"))?;
+    manager.register(hotkey).map_err(|error| {
+        if error
+            .to_string()
+            .to_lowercase()
+            .contains("already registered")
+        {
+            "F8 уже занята другим приложением.".to_owned()
+        } else {
+            format!("F8 недоступна: {error}")
+        }
+    })?;
     Ok((manager, hotkey.id()))
 }
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([600.0, 600.0])
-            .with_min_inner_size([560.0, 580.0]),
+            .with_inner_size([620.0, 780.0])
+            .with_min_inner_size([560.0, 560.0]),
         centered: true,
         ..Default::default()
     };
