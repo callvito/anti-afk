@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 struct AntiAfkApp {
     settings: AppSettings,
     settings_path: PathBuf,
+    settings_loaded: bool,
     worker: Option<PressWorker>,
     started_at: Option<Instant>,
     windows: Vec<WindowTarget>,
@@ -23,6 +24,7 @@ struct AntiAfkApp {
     _hotkey_manager: Option<GlobalHotKeyManager>,
     hotkey_id: Option<u32>,
     hotkey_error: Option<String>,
+    reset_armed: Option<Instant>,
     status: String,
     status_is_error: bool,
 }
@@ -31,13 +33,14 @@ impl AntiAfkApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_fonts(&cc.egui_ctx);
         configure_styles(&cc.egui_ctx);
-        apply_theme(&cc.egui_ctx, true);
         let settings_path = default_settings_path();
         let mut errors = Vec::new();
         let settings = load_settings(&settings_path).unwrap_or_else(|error| {
             errors.push(error);
             AppSettings::default()
         });
+        let settings_loaded = errors.is_empty();
+        apply_theme(&cc.egui_ctx, settings.dark_theme.unwrap_or(true));
 
         let mut hotkey_error = None;
         let (hotkey_manager, hotkey_id) = match register_f8() {
@@ -48,18 +51,18 @@ impl AntiAfkApp {
             }
         };
 
-        let (status, status_is_error) = if errors.is_empty() {
-            match &hotkey_error {
-                Some(error) => (format!("Остановлено. {error}"), false),
-                None => ("Остановлено".to_owned(), false),
-            }
-        } else {
+        let (status, status_is_error) = if !errors.is_empty() {
             (errors.join("\n"), true)
+        } else if let Some(error) = &hotkey_error {
+            (error.clone(), false)
+        } else {
+            ("Готово к запуску.".to_owned(), false)
         };
 
         let mut app = Self {
             settings,
             settings_path,
+            settings_loaded,
             worker: None,
             started_at: None,
             windows: Vec::new(),
@@ -67,6 +70,7 @@ impl AntiAfkApp {
             _hotkey_manager: hotkey_manager,
             hotkey_id,
             hotkey_error,
+            reset_armed: None,
             status,
             status_is_error,
         };
@@ -84,11 +88,10 @@ impl AntiAfkApp {
     }
 
     fn set_stopped(&mut self) {
-        self.status = "Остановлено".to_owned();
-        if let Some(error) = &self.hotkey_error {
-            self.status
-                .push_str(&format!("\n{error} Окно не свёрнуто."));
-        }
+        self.status = match &self.hotkey_error {
+            Some(error) => error.clone(),
+            None => "Готово к запуску.".to_owned(),
+        };
         self.status_is_error = false;
     }
 
@@ -251,13 +254,14 @@ impl AntiAfkApp {
         }
     }
 
-    fn reset_settings(&mut self) {
+    fn reset_settings(&mut self, ctx: &egui::Context) {
         if self.is_running() {
             self.set_error("Сначала остановите автонажатие.");
             return;
         }
 
         self.settings = AppSettings::default();
+        apply_theme(ctx, true);
         if let Err(error) = save_settings(&self.settings_path, &self.settings) {
             self.set_error(error);
             return;
@@ -354,7 +358,7 @@ impl AntiAfkApp {
         self.worker = Some(worker);
         self.started_at = Some(Instant::now());
         self.status = format!(
-            "Работает: {key_name}, каждые {} с. Режим: {mode_name}.",
+            "{key_name} · каждые {} с · {mode_name}",
             self.settings.interval.trim()
         );
 
@@ -366,6 +370,17 @@ impl AntiAfkApp {
         }
 
         self.status_is_error = false;
+    }
+
+    fn next_press_in(&self) -> Option<Duration> {
+        let interval = parse_interval(&self.settings.interval).ok()?;
+        let worker = self.worker.as_ref()?;
+        Some(remaining_until_next(
+            interval,
+            worker.last_press(),
+            self.started_at?,
+            Instant::now(),
+        ))
     }
 
     fn toggle(&mut self, ctx: &egui::Context) {
@@ -397,6 +412,27 @@ impl eframe::App for AntiAfkApp {
         let ctx = root_ui.ctx().clone();
         let p = palette(root_ui);
 
+        egui::Panel::top("header")
+            .frame(
+                egui::Frame::NONE
+                    .fill(p.bg)
+                    .inner_margin(egui::Margin::symmetric(16, 0)),
+            )
+            .show_inside(root_ui, |ui| {
+                ui.add_space(12.0);
+                if header(ui, &p) {
+                    let dark = !ui.visuals().dark_mode;
+                    apply_theme(&ctx, dark);
+                    self.settings.dark_theme = Some(dark);
+                    if let Err(error) = save_settings(&self.settings_path, &self.settings) {
+                        self.set_error(error);
+                    }
+                }
+                ui.add_space(10.0);
+                self.status_card(ui, &p);
+                ui.add_space(8.0);
+            });
+
         egui::Panel::bottom("controls")
             .frame(
                 egui::Frame::NONE
@@ -413,11 +449,11 @@ impl eframe::App for AntiAfkApp {
                 if self.primary_action(ui, &p) {
                     self.toggle(&ctx);
                 }
-                ui.add_space(8.0);
-                ui.add_enabled_ui(!self.is_running(), |ui| {
-                    self.secondary_actions(ui, &p);
-                });
                 ui.add_space(6.0);
+                ui.add_enabled_ui(!self.is_running(), |ui| {
+                    self.secondary_actions(ui, &p, &ctx);
+                });
+                ui.add_space(4.0);
                 self.footer(ui, &p);
             });
 
@@ -431,23 +467,18 @@ impl eframe::App for AntiAfkApp {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.add_space(14.0);
-                        header(ui, &ctx, &p);
-                        ui.add_space(12.0);
-                        self.status_card(ui, &p);
-                        ui.add_space(12.0);
-
+                        ui.add_space(8.0);
                         ui.add_enabled_ui(!self.is_running(), |ui| {
                             self.key_card(ui, &p);
-                            ui.add_space(10.0);
+                            ui.add_space(6.0);
                             self.timing_card(ui, &p);
-                            ui.add_space(10.0);
+                            ui.add_space(6.0);
                             self.mode_card(ui, &p);
-                            ui.add_space(10.0);
+                            ui.add_space(6.0);
                             self.window_card(ui, &p);
                         });
 
-                        ui.add_space(14.0);
+                        ui.add_space(10.0);
                     });
             });
     }
@@ -495,10 +526,20 @@ impl AntiAfkApp {
             if running && let Some(worker) = &self.worker {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
+                    let next = match self.next_press_in() {
+                        Some(remaining) if remaining.is_zero() => "нажимает…".to_owned(),
+                        Some(remaining) => {
+                            let seconds = remaining.as_secs_f64().ceil() as u64;
+                            format!("до нажатия {}", format_elapsed(seconds))
+                        }
+                        None => "интервал…".to_owned(),
+                    };
+                    ui.label(egui::RichText::new(next).size(11.5).color(p.text));
+                    ui.label(egui::RichText::new("·").size(11.5).color(p.muted));
                     ui.label(
-                        egui::RichText::new(format!("{} нажатий", worker.press_count()))
+                        egui::RichText::new(presses_label(worker.press_count()))
                             .size(11.5)
-                            .color(p.text),
+                            .color(p.muted),
                     );
                     ui.label(egui::RichText::new("·").size(11.5).color(p.muted));
                     ui.label(
@@ -661,15 +702,25 @@ impl AntiAfkApp {
             });
             ui.add_space(6.0);
 
-            let selected_text = self
-                .target
-                .as_ref()
-                .map(window_label)
-                .unwrap_or_else(|| "Не выбрано".to_owned());
+            let (selected_text, selected_color) = match &self.target {
+                Some(target) => {
+                    let label = window_label(target);
+                    if window_exists(target.hwnd) {
+                        (label, p.text)
+                    } else {
+                        (format!("{label} · закрыто"), p.danger)
+                    }
+                }
+                None => ("Не выбрано".to_owned(), p.muted),
+            };
             let mut picked = None;
             egui::ComboBox::from_id_salt("target_window")
                 .width(ui.available_width())
-                .selected_text(egui::RichText::new(selected_text).size(13.0))
+                .selected_text(
+                    egui::RichText::new(selected_text)
+                        .size(13.0)
+                        .color(selected_color),
+                )
                 .show_ui(ui, |ui| {
                     if self.windows.is_empty() {
                         ui.label("Нет доступных окон");
@@ -690,32 +741,25 @@ impl AntiAfkApp {
             if let Some(index) = picked {
                 self.target = self.windows.get(index).cloned();
             }
-
-            ui.add_space(6.0);
-            let (target_status, target_color) = match &self.target {
-                Some(target) if window_exists(target.hwnd) => {
-                    (format!("Окно найдено: {}", target.process), p.accent)
-                }
-                Some(target) => (format!("Окно закрыто: {}", target.process), p.danger),
-                None => ("Окно не выбрано".to_owned(), p.muted),
-            };
-            ui.horizontal(|ui| {
-                dot(ui, target_color);
-                ui.label(
-                    egui::RichText::new(target_status)
-                        .size(12.0)
-                        .color(target_color),
-                );
-            });
         });
     }
 
     fn primary_action(&self, ui: &mut egui::Ui, p: &Palette) -> bool {
         let running = self.is_running();
-        let (text, fill, stroke, text_color) = if running {
-            ("Остановить", p.field, p.danger, p.danger)
+        let base = if running {
+            "Остановить"
         } else {
-            ("Запустить", p.accent, p.accent, p.accent_text)
+            "Запустить"
+        };
+        let text = if self.hotkey_error.is_none() {
+            format!("{base} (F8)")
+        } else {
+            base.to_owned()
+        };
+        let (fill, stroke, text_color) = if running {
+            (p.field, p.danger, p.danger)
+        } else {
+            (p.accent, p.accent, p.accent_text)
         };
         let response = ui.add_sized(
             [ui.available_width(), 44.0],
@@ -730,7 +774,7 @@ impl AntiAfkApp {
         response.clicked()
     }
 
-    fn secondary_actions(&mut self, ui: &mut egui::Ui, p: &Palette) {
+    fn secondary_actions(&mut self, ui: &mut egui::Ui, p: &Palette, ctx: &egui::Context) {
         ui.horizontal_wrapped(|ui| {
             let verify = egui::Button::new(
                 egui::RichText::new("Проверить")
@@ -749,12 +793,41 @@ impl AntiAfkApp {
             {
                 self.test_press();
             }
+
+            let armed = self
+                .reset_armed
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(4));
+            let label = if armed {
+                "Точно сбросить?"
+            } else {
+                "Сбросить настройки"
+            };
+            let reset = egui::Button::new(
+                egui::RichText::new(label)
+                    .size(13.0)
+                    .color(if armed { p.danger } else { p.text }),
+            )
+            .fill(p.field)
+            .stroke(egui::Stroke::new(
+                1.0_f32,
+                if armed { p.danger } else { p.line },
+            ))
+            .corner_radius(egui::CornerRadius::same(9));
             if ui
-                .button("Сбросить настройки")
-                .on_hover_text("Вернуть клавишу, интервал и режим по умолчанию")
+                .add(reset)
+                .on_hover_text(if armed {
+                    "Нажмите ещё раз, чтобы вернуть значения по умолчанию"
+                } else {
+                    "Сброс потребует повторного нажатия"
+                })
                 .clicked()
             {
-                self.reset_settings();
+                if armed {
+                    self.reset_settings(ctx);
+                    self.reset_armed = None;
+                } else {
+                    self.reset_armed = Some(Instant::now());
+                }
             }
         });
     }
@@ -829,7 +902,7 @@ const LIGHT: Palette = Palette {
     hover: egui::Color32::from_rgb(228, 231, 234),
     line: egui::Color32::from_rgb(212, 216, 220),
     text: egui::Color32::from_rgb(32, 35, 38),
-    muted: egui::Color32::from_rgb(111, 118, 125),
+    muted: egui::Color32::from_rgb(99, 106, 113),
     accent: egui::Color32::from_rgb(48, 53, 58),
     accent_text: egui::Color32::from_rgb(247, 248, 249),
     accent_faint: egui::Color32::from_rgb(227, 230, 233),
@@ -982,7 +1055,7 @@ fn card_frame(p: &Palette, border: egui::Color32) -> egui::Frame {
         .fill(p.card)
         .stroke(egui::Stroke::new(1.0_f32, border))
         .corner_radius(egui::CornerRadius::same(12))
-        .inner_margin(egui::Margin::symmetric(15, 12))
+        .inner_margin(egui::Margin::symmetric(14, 9))
 }
 
 fn card(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui)) {
@@ -992,13 +1065,19 @@ fn card(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
-fn header(ui: &mut egui::Ui, ctx: &egui::Context, p: &Palette) {
+fn header(ui: &mut egui::Ui, p: &Palette) -> bool {
     let mut toggle_theme = false;
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("AntiAFK").size(22.0).color(p.text));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let theme = egui::Button::new(egui::RichText::new("Тема").size(12.5).color(p.muted))
-                .frame(false);
+            let theme_name = if ui.visuals().dark_mode {
+                "Тема: тёмная"
+            } else {
+                "Тема: светлая"
+            };
+            let theme =
+                egui::Button::new(egui::RichText::new(theme_name).size(12.5).color(p.muted))
+                    .frame(false);
             if ui
                 .add(theme)
                 .on_hover_text("Переключить светлую и тёмную тему")
@@ -1008,9 +1087,7 @@ fn header(ui: &mut egui::Ui, ctx: &egui::Context, p: &Palette) {
             }
         });
     });
-    if toggle_theme {
-        apply_theme(ctx, !ui.visuals().dark_mode);
-    }
+    toggle_theme
 }
 
 fn section_title(ui: &mut egui::Ui, p: &Palette, text: &str) {
@@ -1035,7 +1112,7 @@ fn chip(ui: &mut egui::Ui, label: &str, selected: bool, p: &Palette) -> bool {
             if selected { p.accent } else { p.line },
         ))
         .corner_radius(egui::CornerRadius::same(7))
-        .min_size(egui::vec2(0.0, 26.0))
+        .min_size(egui::vec2(0.0, 28.0))
         .small(),
     )
     .clicked()
@@ -1049,6 +1126,9 @@ impl Drop for AntiAfkApp {
     fn drop(&mut self) {
         if let Some(mut worker) = self.worker.take() {
             let _ = worker.stop();
+        }
+        if self.settings_loaded {
+            let _ = save_settings(&self.settings_path, &self.settings);
         }
     }
 }
@@ -1095,6 +1175,31 @@ fn format_elapsed(total_seconds: u64) -> String {
     } else {
         format!("{minutes:02}:{seconds:02}")
     }
+}
+
+fn presses_label(count: u64) -> String {
+    let word = match count % 100 {
+        11..=14 => "нажатий",
+        _ => match count % 10 {
+            1 => "нажатие",
+            2..=4 => "нажатия",
+            _ => "нажатий",
+        },
+    };
+    format!("{count} {word}")
+}
+
+fn remaining_until_next(
+    interval: Duration,
+    last_press: Option<Instant>,
+    started_at: Instant,
+    now: Instant,
+) -> Duration {
+    let since = match last_press {
+        Some(last) => now.saturating_duration_since(last),
+        None => now.saturating_duration_since(started_at),
+    };
+    interval.saturating_sub(since)
 }
 
 fn window_label(window: &WindowTarget) -> String {
@@ -1212,5 +1317,44 @@ mod tests {
         apply_theme(&ctx, true);
         assert!(ctx.global_style().visuals.dark_mode);
         assert_eq!(ctx.global_style().visuals.panel_fill, DARK.bg);
+    }
+
+    #[test]
+    fn pluralizes_press_counts() {
+        assert_eq!(presses_label(0), "0 нажатий");
+        assert_eq!(presses_label(1), "1 нажатие");
+        assert_eq!(presses_label(3), "3 нажатия");
+        assert_eq!(presses_label(5), "5 нажатий");
+        assert_eq!(presses_label(11), "11 нажатий");
+        assert_eq!(presses_label(21), "21 нажатие");
+        assert_eq!(presses_label(102), "102 нажатия");
+    }
+
+    #[test]
+    fn formats_elapsed_time() {
+        assert_eq!(format_elapsed(0), "00:00");
+        assert_eq!(format_elapsed(59), "00:59");
+        assert_eq!(format_elapsed(61), "01:01");
+        assert_eq!(format_elapsed(3600), "1:00:00");
+        assert_eq!(format_elapsed(3725), "1:02:05");
+    }
+
+    #[test]
+    fn counts_down_from_start_and_last_press() {
+        let now = Instant::now();
+        let interval = Duration::from_secs(10);
+
+        assert_eq!(
+            remaining_until_next(interval, None, now - Duration::from_secs(3), now),
+            Duration::from_secs(7)
+        );
+        assert_eq!(
+            remaining_until_next(interval, Some(now - Duration::from_secs(4)), now, now),
+            Duration::from_secs(6)
+        );
+        assert_eq!(
+            remaining_until_next(interval, Some(now - Duration::from_secs(12)), now, now),
+            Duration::ZERO
+        );
     }
 }

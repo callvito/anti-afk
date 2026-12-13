@@ -30,6 +30,9 @@ pub struct AppSettings {
     pub target_process: String,
     #[serde(default)]
     pub target_title: String,
+    /// Explicit theme choice; `None` keeps the dark default.
+    #[serde(default)]
+    pub dark_theme: Option<bool>,
 }
 
 fn default_hold_ms() -> u32 {
@@ -45,6 +48,7 @@ impl Default for AppSettings {
             hold_ms: DEFAULT_HOLD_MS,
             target_process: String::new(),
             target_title: String::new(),
+            dark_theme: None,
         }
     }
 }
@@ -88,6 +92,11 @@ pub fn save_settings(path: &Path, settings: &AppSettings) -> Result<(), String> 
 
     let json = serde_json::to_string_pretty(settings)
         .map_err(|error| format!("Не удалось сериализовать настройки: {error}"))?;
-    fs::write(path, json)
-        .map_err(|error| format!("Не удалось сохранить настройки {}: {error}", path.display()))
+    let temp = path.with_extension("tmp");
+    fs::write(&temp, json)
+        .map_err(|error| format!("Не удалось записать настройки {}: {error}", temp.display()))?;
+    fs::rename(&temp, path).map_err(|error| {
+        let _ = fs::remove_file(&temp);
+        format!("Не удалось сохранить настройки {}: {error}", path.display())
+    })
 }

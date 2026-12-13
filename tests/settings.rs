@@ -18,6 +18,7 @@ fn settings_round_trip() {
         hold_ms: 120,
         target_process: "FortniteClient-Win64-Shipping.exe".to_owned(),
         target_title: "Fortnite".to_owned(),
+        dark_theme: Some(false),
     };
 
     save_settings(&path, &settings).unwrap();
@@ -41,6 +42,20 @@ fn old_settings_get_new_defaults() {
     assert_eq!(loaded.hold_ms, anti_afk::AppSettings::default().hold_ms);
     assert!(loaded.target_process.is_empty());
     assert!(loaded.target_title.is_empty());
+    assert_eq!(loaded.dark_theme, None);
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn save_is_atomic_and_leaves_no_temp_file() {
+    let path = test_path("settings-atomic");
+    let settings = AppSettings::default();
+
+    save_settings(&path, &settings).unwrap();
+    save_settings(&path, &settings).unwrap();
+
+    assert_eq!(load_settings(&path).unwrap(), settings);
+    assert!(!path.with_extension("tmp").exists());
     fs::remove_file(path).unwrap();
 }
 

@@ -114,6 +114,7 @@ fn worker_stop_interrupts_interval_wait() {
 
     thread::sleep(Duration::from_millis(20));
     assert!(pressed_rx.try_recv().is_err());
+    assert!(worker.last_press().is_none());
 
     let started = Instant::now();
     worker.stop().unwrap();
@@ -140,6 +141,8 @@ fn worker_counts_successful_presses() {
     }
 
     assert!(worker.press_count() >= 2);
+    let last_press = worker.last_press().expect("Время нажатия не записано");
+    assert!(last_press.elapsed() < Duration::from_secs(1));
     worker.stop().unwrap();
 }
 

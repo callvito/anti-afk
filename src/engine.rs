@@ -4,13 +4,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct PressWorker {
     stop_sender: Option<mpsc::Sender<()>>,
     handle: Option<JoinHandle<()>>,
     error: Arc<Mutex<Option<String>>>,
     presses: Arc<AtomicU64>,
+    last_press: Arc<Mutex<Option<Instant>>>,
 }
 
 impl PressWorker {
@@ -23,6 +24,8 @@ impl PressWorker {
         let worker_error = Arc::clone(&error);
         let presses = Arc::new(AtomicU64::new(0));
         let worker_presses = Arc::clone(&presses);
+        let last_press = Arc::new(Mutex::new(None));
+        let worker_last_press = Arc::clone(&last_press);
 
         let handle = thread::spawn(move || {
             let result = (|| {
@@ -31,6 +34,10 @@ impl PressWorker {
                         Ok(()) | Err(RecvTimeoutError::Disconnected) => break Ok(()),
                         Err(RecvTimeoutError::Timeout) => {
                             sender(choice.key)?;
+                            *worker_last_press
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                                Some(Instant::now());
                             worker_presses.fetch_add(1, Ordering::Relaxed);
                         }
                     }
@@ -50,6 +57,7 @@ impl PressWorker {
             handle: Some(handle),
             error,
             presses,
+            last_press,
         }
     }
 
@@ -61,6 +69,13 @@ impl PressWorker {
 
     pub fn press_count(&self) -> u64 {
         self.presses.load(Ordering::Relaxed)
+    }
+
+    pub fn last_press(&self) -> Option<Instant> {
+        *self
+            .last_press
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub fn take_error(&self) -> Option<String> {
